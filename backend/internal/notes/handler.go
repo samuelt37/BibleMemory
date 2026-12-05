@@ -154,6 +154,12 @@ func (h *Handler) UploadText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	body.Text = strings.TrimSpace(body.Text)
+	if body.Text == "" {
+		http.Error(w, "text is required", http.StatusBadRequest)
+		return
+	}
+
 	note, err := h.service.CreateTextNote(userID, body.Title, body.Text)
 	if err != nil {
 		http.Error(w, "failed to save note", http.StatusInternalServerError)
