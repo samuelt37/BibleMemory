@@ -18,6 +18,29 @@ func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
+// readableBy is the single definition of who may read a note: its owner, or
+// anyone (including anonymous visitors, callerID 0) if the note belongs to a
+// published public source. noteAlias is the notes table alias in the query
+// (e.g. "n"); callerParam is the placeholder holding the caller's user id.
+func readableBy(noteAlias, callerParam string) string {
+	return fmt.Sprintf(
+		`(%[1]s.user_id = %[2]s OR EXISTS (
+			SELECT 1 FROM public_sources ps
+			WHERE ps.id = %[1]s.public_source_id AND ps.status = 'published'))`,
+		noteAlias, callerParam,
+	)
+}
+
+// searchableBy narrows readableBy for retrieval: the caller's own notes, plus
+// notes in the sources they selected (sourcesParam holds an int[]). A published
+// source that was not selected stays out of the results.
+func searchableBy(noteAlias, callerParam, sourcesParam string) string {
+	return fmt.Sprintf(
+		`(%[4]s AND (%[1]s.user_id = %[2]s OR %[1]s.public_source_id = ANY(%[3]s::int[])))`,
+		noteAlias, callerParam, sourcesParam, readableBy(noteAlias, callerParam),
+	)
+}
+
 func (r *Repository) CreateNote(userID int, filename, r2Key, mimeType string, fileSize int64) (*Note, error) {
 	var n Note
 	err := r.db.QueryRow(
@@ -137,6 +160,35 @@ func (r *Repository) ListByIDs(userID int, ids []int) ([]Note, error) {
 	return out, rows.Err()
 }
 
+// ListReadableByIDs returns the notes among ids that the caller may read.
+// callerID 0 means an anonymous visitor.
+func (r *Repository) ListReadableByIDs(callerID int, ids []int) ([]Note, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at
+		 FROM notes n
+		 WHERE n.id = ANY($1)
+		   AND `+readableBy("n", "$2"),
+		pq.Array(ids), callerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Note
+	for rows.Next() {
+		var n Note
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 type ChunkRepository struct {
 	db *sql.DB
 }
@@ -228,32 +280,36 @@ func (r *ChunkRepository) ListByNote(noteID int) ([]Chunk, error) {
 	return chunks, rows.Err()
 }
 
-func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, queryEmb []float32) ([]ChunkHit, error) {
+func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, queryEmb []float32, sourceIDs []int) ([]ChunkHit, error) {
 	loBook, hiBook := startBookID, endBookID
 	if hiBook < loBook {
 		loBook, hiBook = hiBook, loBook
 	}
 
+	// Chunks the caller may search: their own, plus those in a selected,
+	// published source. userID 0 (anonymous) matches no chunk of its own.
+	visible := searchableBy("n", "$1", "$4")
+
 	query := `SELECT c.id, c.note_id, n.filename, c.content
 			FROM note_chunks c
 			JOIN notes n ON n.id = c.note_id
-			WHERE c.user_id = $1
+			WHERE ` + visible + `
 			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
 			ORDER BY c.created_at DESC
 			LIMIT 5`
-	args := []any{userID, loBook, hiBook}
+	args := []any{userID, loBook, hiBook, pq.Array(sourceIDs)}
 
 	if queryEmb != nil {
 		query = `SELECT c.id, c.note_id, n.filename, c.content
-	         FROM note_chunks c
-	         JOIN notes n ON n.id = c.note_id
-	         WHERE c.user_id = $1 
-			 AND EXISTS (SELECT 1 FROM chunk_refs cr
+			FROM note_chunks c
+			JOIN notes n ON n.id = c.note_id
+			WHERE ` + visible + `
+			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
-	         AND c.embedding IS NOT NULL
-	         ORDER BY c.embedding <=> $4
-	         LIMIT 5`
+			AND c.embedding IS NOT NULL
+			ORDER BY c.embedding <=> $5
+			LIMIT 5`
 		args = append(args, pgvector.NewVector(queryEmb))
 	}
 
@@ -298,11 +354,17 @@ func (r *ChunkRepository) SearchNoteIDs(
 	bookID, chapter *int,
 	maxDist float64,
 	limit int,
+	sourceIDs []int,
 ) ([]int, error) {
+	// Chunks the caller may search: their own, plus those in a selected,
+	// published source. userID 0 (anonymous) matches no chunk of its own.
+	visible := searchableBy("n", "$1", "$7")
+
 	rows, err := r.db.Query(
 		`SELECT c.note_id
 		FROM note_chunks c
-		WHERE c.user_id = $1
+		JOIN notes n ON n.id = c.note_id
+		WHERE `+visible+`
 		AND c.embedding IS NOT NULL
 		AND ($3::int IS NULL OR EXISTS (
 				SELECT 1 FROM chunk_refs cr
@@ -313,7 +375,7 @@ func (r *ChunkRepository) SearchNoteIDs(
 		HAVING MIN(c.embedding <=> $2) <= $5
 		ORDER BY MIN(c.embedding <=> $2)
 		LIMIT $6`,
-		userID, pgvector.NewVector(queryEmb), bookID, chapter, maxDist, limit,
+		userID, pgvector.NewVector(queryEmb), bookID, chapter, maxDist, limit, pq.Array(sourceIDs),
 	)
 	if err != nil {
 		return nil, err
@@ -484,4 +546,52 @@ func (r *Repository) GetSegments(noteID int) ([]Segment, error) {
 		return nil, err
 	}
 	return segs, nil
+}
+
+func (r *Repository) GetReadable(callerID, noteID int) (*Note, error) {
+	var n Note
+	err := r.db.QueryRow(
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.raw_text, n.status, n.created_at, n.updated_at
+		 FROM notes n
+		 WHERE n.id = $1
+		   AND `+readableBy("n", "$2"),
+		noteID, callerID,
+	).Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.RawText, &n.Status, &n.CreatedAt, &n.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func (r *Repository) ListBySource(callerID, sourceID int, f NoteFilter) ([]Note, error) {
+	rows, err := r.db.Query(
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at
+		 FROM notes n
+		 WHERE n.public_source_id = $1
+		   AND `+readableBy("n", "$2")+`
+		   AND ($3::text = '' OR n.filename ILIKE '%' || $3 || '%' OR n.raw_text ILIKE '%' || $3 || '%')
+		   AND ($4::int IS NULL OR EXISTS (
+		         SELECT 1 FROM chunk_refs cr
+		         WHERE cr.note_id = n.id AND cr.book_id = $4
+		         AND ($5::int IS NULL OR cr.chapter = $5)))
+		 ORDER BY n.created_at DESC`,
+		sourceID, callerID, f.Query, f.BookID, f.Chapter,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Note
+	for rows.Next() {
+		var n Note
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }

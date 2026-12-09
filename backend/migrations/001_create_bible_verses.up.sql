@@ -105,3 +105,17 @@ ALTER TABLE chunk_refs
 
 ALTER TABLE notes ADD COLUMN IF NOT EXISTS segments JSONB;
 ALTER TABLE note_chunks ADD COLUMN IF NOT EXISTS start_seconds INT;
+
+CREATE TABLE IF NOT EXISTS public_sources (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS public_source_id INT
+    REFERENCES public_sources(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_notes_public_source
+    ON notes (public_source_id) WHERE public_source_id IS NOT NULL;
