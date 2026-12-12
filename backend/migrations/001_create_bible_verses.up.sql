@@ -119,3 +119,11 @@ ALTER TABLE notes ADD COLUMN IF NOT EXISTS public_source_id INT
 
 CREATE INDEX IF NOT EXISTS idx_notes_public_source
     ON notes (public_source_id) WHERE public_source_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS memory_sessions (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ranges JSONB NOT NULL,
+    bookmarked BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -14,6 +14,8 @@ type Note struct {
 	Status     string    `json:"status"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+	SourceName *string   `json:"sourceName,omitempty"`
+	ReadOnly   bool      `json:"readOnly"`
 }
 
 type Chunk struct {
@@ -28,16 +30,18 @@ type Chunk struct {
 type NoteChunk = Chunk
 
 type ChunkHit struct {
-	ChunkID int
-	NoteID  int
-	Title   string
-	Content string
+	ChunkID    int
+	NoteID     int
+	Title      string
+	Content    string
+	SourceName *string `json:"sourceName,omitempty"` // set for chunks in a public source
 }
 
 type NoteFilter struct {
-	Query   string
-	BookID  *int
-	Chapter *int
+	Query     string
+	BookID    *int
+	Chapter   *int
+	SourceIDs []int // selected public sources, from ?source=1,2
 }
 
 type verseRef struct {

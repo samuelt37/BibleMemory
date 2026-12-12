@@ -16,17 +16,22 @@ type Service struct {
 	repo      *scripture.Repository
 	chunkRepo *notes.ChunkRepository
 	gemini    *gemini.Client
+	generate  func(ctx context.Context, body map[string]any) (string, error)
 }
 
 func NewService(
 	repo *scripture.Repository,
 	chunkRepo *notes.ChunkRepository,
 ) *Service {
-	return &Service{
+	s := &Service{
 		repo:      repo,
 		chunkRepo: chunkRepo,
 		gemini:    gemini.NewClient(),
 	}
+	s.generate = func(ctx context.Context, body map[string]any) (string, error) {
+		return s.gemini.GenerateContent(ctx, body)
+	}
+	return s
 }
 
 func (s *Service) CheckSummary(ctx context.Context, req Request, userID int) ([]Result, error) {
@@ -53,14 +58,16 @@ func (s *Service) CheckSummary(ctx context.Context, req Request, userID int) ([]
 		}
 		passages[i] = concatVerses(verses)
 
-		if userID != 0 {
+		// CHANGED: retrieve for a signed-in user, or for any request that selected sources
+		if userID != 0 || len(req.SourceIDs) > 0 {
 			endBook := rng.Start.Book
 			if rng.End != nil {
 				endBook = rng.End.Book
 			}
 
 			// Fast path: fetch chunks by recency (<2ms DB query)
-			chunks, err := s.chunkRepo.FindReferences(userID, rng.Start.Book, endBook, nil, nil)
+			// CHANGED: pass the selected sources (last argument was nil)
+			chunks, err := s.chunkRepo.FindReferences(userID, rng.Start.Book, endBook, nil, req.SourceIDs)
 			if err != nil {
 				log.Printf("CheckSummary: error finding notes for user %d (books %d-%d): %v", userID, rng.Start.Book, endBook, err)
 			} else {
@@ -69,7 +76,8 @@ func (s *Service) CheckSummary(ctx context.Context, req Request, userID int) ([]
 					if total, _ := s.chunkRepo.CountByBooks(userID, rng.Start.Book, endBook); total > 5 {
 						emb, err := s.gemini.EmbedText(ctx, passages[i], 768)
 						if err == nil && emb != nil {
-							if vecChunks, err := s.chunkRepo.FindReferences(userID, rng.Start.Book, endBook, emb, nil); err == nil && len(vecChunks) > 0 {
+							// CHANGED: same here (last argument was nil)
+							if vecChunks, err := s.chunkRepo.FindReferences(userID, rng.Start.Book, endBook, emb, req.SourceIDs); err == nil && len(vecChunks) > 0 {
 								chunks = vecChunks
 							}
 						}
@@ -83,14 +91,14 @@ func (s *Service) CheckSummary(ctx context.Context, req Request, userID int) ([]
 						parts = append(parts, fmt.Sprintf("[Note %d: %s]\n%s", c.NoteID, c.Title, c.Content))
 						if !seen[c.NoteID] {
 							seen[c.NoteID] = true
-							noteRefs[i] = append(noteRefs[i], NoteRef{NoteID: c.NoteID, Title: c.Title})
+							noteRefs[i] = append(noteRefs[i], NoteRef{NoteID: c.NoteID, Title: c.Title, SourceName: c.SourceName})
 						}
 					}
 					notesContext[i] = strings.Join(parts, "\n---\n")
 				}
 			}
 		} else {
-			log.Println("CheckSummary: userID is 0 (unauthenticated), skipping notes retrieval")
+			log.Println("CheckSummary: no user and no sources selected, skipping notes retrieval")
 		}
 	}
 
@@ -152,7 +160,7 @@ func (s *Service) gradeAllWithAI(
 			"temperature":        0.2,
 		},
 	}
-	rawText, err := s.gemini.GenerateContent(ctx, body)
+	rawText, err := s.generate(ctx, body)
 	log.Printf("grader raw: %s", rawText)
 	if err != nil {
 		return nil, err

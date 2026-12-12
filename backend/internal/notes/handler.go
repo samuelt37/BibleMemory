@@ -24,6 +24,15 @@ func NewHandler(s *Service) *Handler {
 	return &Handler{service: s}
 }
 
+// RegisterPublicRoutes registers read-only routes that also work for anonymous
+// visitors. Mount them behind OptionalAuth, never RequireAuth.
+func (h *Handler) RegisterPublicRoutes(r chi.Router) {
+	r.Get("/public/notes/{id}", h.PublicGet)
+	r.Get("/public/notes/{id}/chunks", h.PublicListChunks)
+	r.Get("/public/notes/{id}/media", h.PublicMedia)
+	r.Get("/public/notes", h.PublicList)
+}
+
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Post("/notes", h.Upload)
 	r.Post("/notes/text", h.UploadText)
@@ -176,7 +185,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	h.listNotes(w, r, userID)
+}
 
+func (h *Handler) listNotes(w http.ResponseWriter, r *http.Request, userID int) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	parseIntPtr := func(key string) *int {
@@ -191,10 +203,25 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return &n
 	}
 
+	parseIDs := func(key string) []int {
+		var ids []int
+		seen := map[int]bool{}
+		for _, part := range strings.Split(r.URL.Query().Get(key), ",") {
+			id, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || id <= 0 || seen[id] {
+				continue // junk, empty and repeated tokens are ignored
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
 	notes, err := h.service.ListNotes(r.Context(), userID, NoteFilter{
-		Query:   q,
-		BookID:  parseIntPtr("book"),
-		Chapter: parseIntPtr("chapter"),
+		Query:     q,
+		BookID:    parseIntPtr("book"),
+		Chapter:   parseIntPtr("chapter"),
+		SourceIDs: parseIDs("source"),
 	})
 
 	if err != nil {
@@ -247,7 +274,15 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.DeleteNote(r.Context(), userID, noteID); err != nil {
-		http.Error(w, "failed to delete note", http.StatusInternalServerError)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			http.Error(w, "note not found", http.StatusNotFound)
+		case errors.Is(err, ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			log.Printf("delete note=%d user=%d: %v", noteID, userID, err)
+			http.Error(w, "failed to delete note", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -335,6 +370,10 @@ func (h *Handler) ReRefNotes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "note not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, ErrForbidden) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if errors.Is(err, ErrRateLimited) {
 			http.Error(w, "Too many requests to the AI service. Try again in a minute.", http.StatusTooManyRequests)
 			return
@@ -379,6 +418,10 @@ func (h *Handler) CreateChunk(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "note not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, ErrForbidden) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "failed to create chunk", http.StatusInternalServerError)
 		return
 	}
@@ -411,6 +454,10 @@ func (h *Handler) DeleteRef(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.Error(w, "note not found", http.StatusNotFound)
+			return
+		}
+		if errors.Is(err, ErrForbidden) {
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		log.Printf("delete ref note=%d: %v", noteID, err)
@@ -593,4 +640,97 @@ func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(media)
+}
+
+func (h *Handler) PublicGet(w http.ResponseWriter, r *http.Request) {
+	// Anonymous visitors are allowed: userID stays 0.
+	userID, _ := auth.UserIDFromContext(r.Context())
+
+	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+
+	note, err := h.service.GetReadableNote(userID, noteID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			http.Error(w, "note not found", http.StatusNotFound)
+			return
+		}
+		log.Printf("public get note=%d user=%d: %v", noteID, userID, err)
+		http.Error(w, "failed to load note", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"id":         note.ID,
+		"filename":   note.Filename,
+		"sourceType": note.SourceType,
+		"rawText":    note.RawText,
+		"status":     note.Status,
+		"createdAt":  note.CreatedAt,
+		"readOnly":   note.UserID != userID, // true for anonymous visitors and non-owners
+	})
+}
+
+func (h *Handler) PublicListChunks(w http.ResponseWriter, r *http.Request) {
+	// Anonymous visitors are allowed: userID stays 0.
+	userID, _ := auth.UserIDFromContext(r.Context())
+
+	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, "invalid note id", http.StatusBadRequest)
+		return
+	}
+
+	chunks, err := h.service.ListReadableChunks(userID, noteID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			http.Error(w, "note not found", http.StatusNotFound)
+			return
+		}
+		log.Printf("public list chunks note=%d user=%d: %v", noteID, userID, err)
+		http.Error(w, "failed to load chunks", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(chunks)
+}
+
+func (h *Handler) PublicMedia(w http.ResponseWriter, r *http.Request) {
+	// Anonymous visitors are allowed: userID stays 0.
+	userID, _ := auth.UserIDFromContext(r.Context())
+
+	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return
+	}
+
+	media, err := h.service.GetReadableMedia(r.Context(), userID, noteID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			http.Error(w, "note not found", http.StatusNotFound)
+			return
+		}
+		log.Printf("public media note=%d user=%d: %v", noteID, userID, err)
+		http.Error(w, "could not load media", http.StatusInternalServerError)
+		return
+	}
+	if media == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(media)
+}
+
+func (h *Handler) PublicList(w http.ResponseWriter, r *http.Request) {
+	// Anonymous visitors are allowed: userID stays 0.
+	userID, _ := auth.UserIDFromContext(r.Context())
+	h.listNotes(w, r, userID)
 }

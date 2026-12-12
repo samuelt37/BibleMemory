@@ -69,35 +69,6 @@ func (r *Repository) CreateTextNote(userID int, filename, text string) (*Note, e
 	return &n, nil
 }
 
-func (r *Repository) ListByUser(userID int, f NoteFilter) ([]Note, error) {
-	rows, err := r.db.Query(
-		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at
-		FROM notes n
-		WHERE n.user_id = $1
-		AND ($2::text = '' OR n.filename ILIKE '%' || $2 || '%' OR n.raw_text ILIKE '%' || $2 || '%')
-		AND ($3::int IS NULL OR EXISTS (
-				SELECT 1 FROM chunk_refs cr
-				WHERE cr.note_id = n.id AND cr.book_id = $3
-				AND ($4::int IS NULL OR cr.chapter = $4)))
-		ORDER BY n.created_at DESC`,
-		userID, f.Query, f.BookID, f.Chapter,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var notesList []Note
-	for rows.Next() {
-		var n Note
-		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
-			return nil, err
-		}
-		notesList = append(notesList, n)
-	}
-	return notesList, rows.Err()
-}
-
 func (r *Repository) GetByID(userID, noteID int) (*Note, error) {
 	var n Note
 	err := r.db.QueryRow(
@@ -135,40 +106,14 @@ func (r *Repository) UpdateRawText(noteID int, text string) error {
 	return err
 }
 
-func (r *Repository) ListByIDs(userID int, ids []int) ([]Note, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := r.db.Query(
-		`SELECT id, user_id, filename, source_type, r2_key, mime_type, file_size, status, created_at, updated_at
-		 FROM notes WHERE user_id = $1 AND id = ANY($2)`,
-		userID, pq.Array(ids),
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Note
-	for rows.Next() {
-		var n Note
-		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-// ListReadableByIDs returns the notes among ids that the caller may read.
-// callerID 0 means an anonymous visitor.
 func (r *Repository) ListReadableByIDs(callerID int, ids []int) ([]Note, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, src.name
 		 FROM notes n
+		 LEFT JOIN public_sources src ON src.id = n.public_source_id
 		 WHERE n.id = ANY($1)
 		   AND `+readableBy("n", "$2"),
 		pq.Array(ids), callerID,
@@ -181,7 +126,7 @@ func (r *Repository) ListReadableByIDs(callerID int, ids []int) ([]Note, error) 
 	var out []Note
 	for rows.Next() {
 		var n Note
-		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt, &n.SourceName); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -290,9 +235,10 @@ func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, que
 	// published source. userID 0 (anonymous) matches no chunk of its own.
 	visible := searchableBy("n", "$1", "$4")
 
-	query := `SELECT c.id, c.note_id, n.filename, c.content
+	query := `SELECT c.id, c.note_id, n.filename, c.content, src.name
 			FROM note_chunks c
 			JOIN notes n ON n.id = c.note_id
+			LEFT JOIN public_sources src ON src.id = n.public_source_id
 			WHERE ` + visible + `
 			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
@@ -301,9 +247,10 @@ func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, que
 	args := []any{userID, loBook, hiBook, pq.Array(sourceIDs)}
 
 	if queryEmb != nil {
-		query = `SELECT c.id, c.note_id, n.filename, c.content
+		query = `SELECT c.id, c.note_id, n.filename, c.content, src.name
 			FROM note_chunks c
 			JOIN notes n ON n.id = c.note_id
+			LEFT JOIN public_sources src ON src.id = n.public_source_id
 			WHERE ` + visible + `
 			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
@@ -322,7 +269,7 @@ func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, que
 	var contents []ChunkHit
 	for rows.Next() {
 		var c ChunkHit
-		if err := rows.Scan(&c.ChunkID, &c.NoteID, &c.Title, &c.Content); err != nil {
+		if err := rows.Scan(&c.ChunkID, &c.NoteID, &c.Title, &c.Content, &c.SourceName); err != nil {
 			return nil, err
 		}
 		contents = append(contents, c)
@@ -566,19 +513,22 @@ func (r *Repository) GetReadable(callerID, noteID int) (*Note, error) {
 	return &n, nil
 }
 
-func (r *Repository) ListBySource(callerID, sourceID int, f NoteFilter) ([]Note, error) {
+// ListWithSources returns the caller's own notes plus the notes in the selected
+// sources the caller may read, newest first. SourceName is set for notes that
+// belong to a source. callerID 0 means an anonymous visitor.
+func (r *Repository) ListWithSources(callerID int, sourceIDs []int, f NoteFilter) ([]Note, error) {
 	rows, err := r.db.Query(
-		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, src.name
 		 FROM notes n
-		 WHERE n.public_source_id = $1
-		   AND `+readableBy("n", "$2")+`
+		 LEFT JOIN public_sources src ON src.id = n.public_source_id
+		 WHERE `+searchableBy("n", "$1", "$2")+`
 		   AND ($3::text = '' OR n.filename ILIKE '%' || $3 || '%' OR n.raw_text ILIKE '%' || $3 || '%')
 		   AND ($4::int IS NULL OR EXISTS (
 		         SELECT 1 FROM chunk_refs cr
 		         WHERE cr.note_id = n.id AND cr.book_id = $4
 		         AND ($5::int IS NULL OR cr.chapter = $5)))
 		 ORDER BY n.created_at DESC`,
-		sourceID, callerID, f.Query, f.BookID, f.Chapter,
+		callerID, pq.Array(sourceIDs), f.Query, f.BookID, f.Chapter,
 	)
 	if err != nil {
 		return nil, err
@@ -588,7 +538,7 @@ func (r *Repository) ListBySource(callerID, sourceID int, f NoteFilter) ([]Note,
 	var out []Note
 	for rows.Next() {
 		var n Note
-		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Filename, &n.SourceType, &n.R2Key, &n.MimeType, &n.FileSize, &n.Status, &n.CreatedAt, &n.UpdatedAt, &n.SourceName); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

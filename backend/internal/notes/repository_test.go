@@ -3,6 +3,7 @@ package notes
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -225,76 +226,6 @@ func TestRepo_GetByID_OnlyReturnsOwnNotes(t *testing.T) {
 	}
 }
 
-func TestRepo_ListByUser_OwnNotesNewestFirst(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	u := pgInsertUser(t, db, "u")
-	o := pgInsertUser(t, db, "o")
-
-	oldest := pgInsertNote(t, db, u, "oldest")
-	middle := pgInsertNote(t, db, u, "middle")
-	newest := pgInsertNote(t, db, u, "newest")
-	pgInsertNote(t, db, o, "someone-elses")
-	pgAge(t, db, oldest, 3)
-	pgAge(t, db, middle, 2)
-	pgAge(t, db, newest, 1)
-
-	got, err := repo.ListByUser(u, NoteFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filenames(got) != "newest,middle,oldest" {
-		t.Fatalf("got %q", filenames(got))
-	}
-}
-
-func TestRepo_ListByUser_KeywordMatchesFilenameOrText(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	u := pgInsertUser(t, db, "u")
-
-	pgInsertNote(t, db, u, "john-study")
-	romans := pgInsertNote(t, db, u, "romans")
-	pgInsertNote(t, db, u, "misc")
-	if _, err := db.Exec(`UPDATE notes SET raw_text = 'saved by grace' WHERE id = $1`, romans); err != nil {
-		t.Fatal(err)
-	}
-
-	byName, _ := repo.ListByUser(u, NoteFilter{Query: "JOHN"}) // case-insensitive
-	if filenames(byName) != "john-study" {
-		t.Fatalf("by filename: %q", filenames(byName))
-	}
-	byText, _ := repo.ListByUser(u, NoteFilter{Query: "grace"})
-	if filenames(byText) != "romans" {
-		t.Fatalf("by raw_text: %q", filenames(byText))
-	}
-}
-
-func TestRepo_ListByUser_FilterByBookAndChapter(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	u := pgInsertUser(t, db, "u")
-
-	a := pgInsertNote(t, db, u, "john3")
-	b := pgInsertNote(t, db, u, "john4")
-	c := pgInsertNote(t, db, u, "genesis")
-	pgAge(t, db, a, 3)
-	pgAge(t, db, b, 2)
-	pgAge(t, db, c, 1)
-	pgInsertRef(t, db, u, a, pgInsertChunk(t, db, u, a, "x", nil), 43, ip(3), "auto")
-	pgInsertRef(t, db, u, b, pgInsertChunk(t, db, u, b, "x", nil), 43, ip(4), "auto")
-	pgInsertRef(t, db, u, c, pgInsertChunk(t, db, u, c, "x", nil), 1, ip(1), "auto")
-
-	byBook, err := repo.ListByUser(u, NoteFilter{BookID: ip(43)})
-	if err != nil || filenames(byBook) != "john4,john3" {
-		t.Fatalf("by book: %q err=%v", filenames(byBook), err)
-	}
-	byChapter, err := repo.ListByUser(u, NoteFilter{BookID: ip(43), Chapter: ip(3)})
-	if err != nil || filenames(byChapter) != "john3" {
-		t.Fatalf("by chapter: %q err=%v", filenames(byChapter), err)
-	}
-}
-
 func TestRepo_UpdateStatus(t *testing.T) {
 	db := testutil.NewPG(t)
 	repo := NewRepository(db)
@@ -350,24 +281,6 @@ func TestRepo_Delete_OwnerOnly_AndCascades(t *testing.T) {
 		pgCount(t, db, `SELECT count(*) FROM note_chunks`) != 0 ||
 		pgCount(t, db, `SELECT count(*) FROM chunk_refs`) != 0 {
 		t.Fatal("delete did not cascade to chunks and refs")
-	}
-}
-
-func TestRepo_ListByIDs(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	u := pgInsertUser(t, db, "u")
-	o := pgInsertUser(t, db, "o")
-	mine1 := pgInsertNote(t, db, u, "mine1")
-	mine2 := pgInsertNote(t, db, u, "mine2")
-	theirs := pgInsertNote(t, db, o, "theirs")
-
-	if got, err := repo.ListByIDs(u, nil); err != nil || got != nil {
-		t.Fatalf("empty ids: got=%v err=%v, want nil,nil", got, err)
-	}
-	got, err := repo.ListByIDs(u, []int{mine1, mine2, theirs})
-	if err != nil || len(got) != 2 {
-		t.Fatalf("got %d notes err=%v, want only the 2 owned", len(got), err)
 	}
 }
 
@@ -706,88 +619,6 @@ func TestAccess_GetByID_StaysOwnerOnlyForPublishedNotes(t *testing.T) {
 	}
 }
 
-func TestListBySource_Published_OnlyThatSourcesNotesNewestFirst(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	owner := pgInsertUser(t, db, "owner")
-	other := pgInsertUser(t, db, "other")
-
-	jmac := pgInsertSource(t, db, owner, "jmac", "published")
-	piper := pgInsertSource(t, db, owner, "piper", "published")
-
-	oldest := pgInsertNote(t, db, owner, "oldest")
-	newest := pgInsertNote(t, db, owner, "newest")
-	elsewhere := pgInsertNote(t, db, owner, "in-other-source")
-	pgInsertNote(t, db, owner, "private-unlinked")
-	pgLinkNote(t, db, oldest, jmac)
-	pgLinkNote(t, db, newest, jmac)
-	pgLinkNote(t, db, elsewhere, piper)
-	pgAge(t, db, oldest, 2)
-	pgAge(t, db, newest, 1)
-
-	for _, tc := range []struct {
-		name   string
-		caller int
-	}{
-		{"owner", owner},
-		{"other user", other},
-		{"anonymous", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := repo.ListBySource(tc.caller, jmac, NoteFilter{})
-			if err != nil {
-				t.Fatalf("ListBySource: %v", err)
-			}
-			if filenames(got) != "newest,oldest" {
-				t.Errorf("got %q, want %q", filenames(got), "newest,oldest")
-			}
-		})
-	}
-}
-
-func TestListBySource_Draft_OnlyOwnerSeesNotes(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	owner := pgInsertUser(t, db, "owner")
-	other := pgInsertUser(t, db, "other")
-
-	draft := pgInsertSource(t, db, owner, "jmac", "draft")
-	noteID := pgInsertNote(t, db, owner, "draft-note")
-	pgLinkNote(t, db, noteID, draft)
-
-	for _, tc := range []struct {
-		name   string
-		caller int
-		want   string
-	}{
-		{"owner", owner, "draft-note"},
-		{"other user", other, ""},
-		{"anonymous", 0, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := repo.ListBySource(tc.caller, draft, NoteFilter{})
-			if err != nil {
-				t.Fatalf("ListBySource: %v", err)
-			}
-			if filenames(got) != tc.want {
-				t.Errorf("got %q, want %q", filenames(got), tc.want)
-			}
-		})
-	}
-}
-
-func TestListBySource_UnknownSource_ReturnsNothing(t *testing.T) {
-	db := testutil.NewPG(t)
-	repo := NewRepository(db)
-	owner := pgInsertUser(t, db, "owner")
-	pgInsertNote(t, db, owner, "private")
-
-	got, err := repo.ListBySource(owner, 999999, NoteFilter{})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("got=%v err=%v, want empty", got, err)
-	}
-}
-
 func TestChunkRepo_FindReferences_SelectedSources(t *testing.T) {
 	db := testutil.NewPG(t)
 	repo := NewChunkRepository(db)
@@ -956,69 +787,210 @@ func TestRepo_ListReadableByIDs(t *testing.T) {
 	})
 }
 
-func TestListBySource_Filters(t *testing.T) {
+func TestListWithSources(t *testing.T) {
 	db := testutil.NewPG(t)
 	repo := NewRepository(db)
 	owner := pgInsertUser(t, db, "owner")
-	other := pgInsertUser(t, db, "other")
+	me := pgInsertUser(t, db, "me")
 
 	jmac := pgInsertSource(t, db, owner, "jmac", "published")
 	piper := pgInsertSource(t, db, owner, "piper", "published")
 	wip := pgInsertSource(t, db, owner, "wip", "draft")
 
-	mk := func(name string, sourceID, book, chapter int) int {
-		id := pgInsertNote(t, db, owner, name)
-		pgLinkNote(t, db, id, sourceID)
-		c := pgInsertChunk(t, db, owner, id, "x", nil)
-		pgInsertRef(t, db, owner, id, c, book, ip(chapter), "auto")
+	pgInsertNote(t, db, me, "mine")
+	pgLinkNote(t, db, pgInsertNote(t, db, owner, "jmac-note"), jmac)
+	pgLinkNote(t, db, pgInsertNote(t, db, owner, "piper-note"), piper)
+	pgLinkNote(t, db, pgInsertNote(t, db, owner, "wip-note"), wip)
+	pgInsertNote(t, db, owner, "private")
+
+	cases := []struct {
+		name    string
+		caller  int
+		sources []int
+		filter  NoteFilter
+		want    string
+	}{
+		{"default: own notes only", me, nil, NoteFilter{}, "mine"},
+		{"own plus one source", me, []int{jmac}, NoteFilter{}, "jmac-note,mine"},
+		{"own plus two sources", me, []int{jmac, piper}, NoteFilter{}, "jmac-note,mine,piper-note"},
+		{"unselected sources stay out", me, []int{piper}, NoteFilter{}, "mine,piper-note"},
+		{"draft source hidden from others", me, []int{wip}, NoteFilter{}, "mine"},
+		{"anonymous sees only selected sources", 0, []int{jmac}, NoteFilter{}, "jmac-note"},
+		{"anonymous with no sources", 0, nil, NoteFilter{}, ""},
+		{"owner sees all their own", owner, []int{wip}, NoteFilter{}, "jmac-note,piper-note,private,wip-note"},
+		{"keyword filter applies to the mixed list", me, []int{jmac}, NoteFilter{Query: "note"}, "jmac-note"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := repo.ListWithSources(tc.caller, tc.sources, tc.filter)
+			if err != nil {
+				t.Fatalf("ListWithSources: %v", err)
+			}
+			if s := sortedFilenames(got); s != tc.want {
+				t.Errorf("got %q, want %q", s, tc.want)
+			}
+		})
+	}
+
+	t.Run("each note says where it came from", func(t *testing.T) {
+		got, err := repo.ListWithSources(me, []int{jmac}, NoteFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		labels := map[string]string{}
+		for _, n := range got {
+			if n.SourceName != nil {
+				labels[n.Filename] = *n.SourceName
+			} else {
+				labels[n.Filename] = ""
+			}
+		}
+		if want := "map[jmac-note:jmac mine:]"; fmt.Sprint(labels) != want {
+			t.Errorf("got %v, want %s", labels, want)
+		}
+	})
+}
+
+func TestRepo_ListReadableByIDs_SaysWhereNotesCameFrom(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+
+	mine := pgInsertNote(t, db, me, "mine")
+	pub := pgInsertNote(t, db, owner, "jmac-note")
+	pgLinkNote(t, db, pub, jmac)
+
+	got, err := repo.ListReadableByIDs(me, []int{mine, pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{}
+	for _, n := range got {
+		labels[n.Filename] = ""
+		if n.SourceName != nil {
+			labels[n.Filename] = *n.SourceName
+		}
+	}
+	if want := "map[jmac-note:jmac mine:]"; fmt.Sprint(labels) != want {
+		t.Errorf("got %v, want %s", labels, want)
+	}
+}
+
+func TestListWithSources_NewestFirst(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+
+	oldest := pgInsertNote(t, db, me, "oldest")
+	middle := pgInsertNote(t, db, owner, "middle") // in the source: ordering spans both origins
+	newest := pgInsertNote(t, db, me, "newest")
+	pgLinkNote(t, db, middle, jmac)
+	pgAge(t, db, oldest, 3)
+	pgAge(t, db, middle, 2)
+	pgAge(t, db, newest, 1)
+
+	got, err := repo.ListWithSources(me, []int{jmac}, NoteFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filenames(got) != "newest,middle,oldest" {
+		t.Fatalf("got %q, want newest,middle,oldest", filenames(got))
+	}
+}
+
+func TestListWithSources_Filters(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	wip := pgInsertSource(t, db, owner, "wip", "draft")
+
+	mk := func(userID int, name string, sourceID, book, chapter int) int {
+		id := pgInsertNote(t, db, userID, name)
+		if sourceID != 0 {
+			pgLinkNote(t, db, id, sourceID)
+		}
+		c := pgInsertChunk(t, db, userID, id, "x", nil)
+		pgInsertRef(t, db, userID, id, c, book, ip(chapter), "auto")
 		return id
 	}
-	mk("john-three", jmac, 43, 3)
-	mk("john-four", jmac, 43, 4)
-	romans := mk("romans", jmac, 45, 5)
-	mk("john-elsewhere", piper, 43, 3) // other source: must never appear in jmac
-	mk("john-draft", wip, 43, 3)
+	mk(me, "my-john-three", 0, 43, 3)
+	mk(me, "my-genesis", 0, 1, 1)
+	mk(owner, "jmac-john-four", jmac, 43, 4)
+	romans := mk(owner, "jmac-romans", jmac, 45, 5)
+	mk(owner, "wip-john", wip, 43, 3) // draft source: must never show up for others
 	if _, err := db.Exec(`UPDATE notes SET raw_text = 'saved by grace' WHERE id = $1`, romans); err != nil {
 		t.Fatal(err)
 	}
 
 	cases := []struct {
 		name   string
+		caller int
 		filter NoteFilter
 		want   string
 	}{
-		{"no filter", NoteFilter{}, "john-four,john-three,romans"},
-		{"keyword in filename", NoteFilter{Query: "JOHN"}, "john-four,john-three"},
-		{"keyword in text", NoteFilter{Query: "grace"}, "romans"},
-		{"book", NoteFilter{BookID: ip(43)}, "john-four,john-three"},
-		{"book and chapter", NoteFilter{BookID: ip(43), Chapter: ip(3)}, "john-three"},
+		{"no filter", me, NoteFilter{}, "jmac-john-four,jmac-romans,my-genesis,my-john-three"},
+		{"keyword in filename, any case", me, NoteFilter{Query: "JOHN"}, "jmac-john-four,my-john-three"},
+		{"keyword in note text", me, NoteFilter{Query: "grace"}, "jmac-romans"},
+		{"book", me, NoteFilter{BookID: ip(43)}, "jmac-john-four,my-john-three"},
+		{"book and chapter", me, NoteFilter{BookID: ip(43), Chapter: ip(3)}, "my-john-three"},
+		{"filters never widen access to a draft source", 0, NoteFilter{Query: "john"}, "jmac-john-four"},
 	}
-	for _, caller := range []struct {
-		name string
-		id   int
-	}{{"other user", other}, {"anonymous", 0}} {
-		for _, tc := range cases {
-			t.Run(caller.name+"/"+tc.name, func(t *testing.T) {
-				got, err := repo.ListBySource(caller.id, jmac, tc.filter)
-				if err != nil {
-					t.Fatalf("ListBySource: %v", err)
-				}
-				if s := sortedFilenames(got); s != tc.want {
-					t.Errorf("got %q, want %q", s, tc.want)
-				}
-			})
-		}
-	}
-
-	t.Run("filters never widen access to a draft source", func(t *testing.T) {
-		f := NoteFilter{Query: "john"}
-		for _, caller := range []int{other, 0} {
-			if got, err := repo.ListBySource(caller, wip, f); err != nil || len(got) != 0 {
-				t.Fatalf("caller %d: got=%v err=%v, want empty", caller, got, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := repo.ListWithSources(tc.caller, []int{jmac, wip}, tc.filter)
+			if err != nil {
+				t.Fatalf("ListWithSources: %v", err)
 			}
+			if s := sortedFilenames(got); s != tc.want {
+				t.Errorf("got %q, want %q", s, tc.want)
+			}
+		})
+	}
+}
+
+func TestChunkRepo_FindReferences_SaysWhereHitsCameFrom(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewChunkRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+
+	tag := func(userID, noteID int, content string) {
+		c := pgInsertChunk(t, db, userID, noteID, content, vec(1, 0))
+		pgInsertRef(t, db, userID, noteID, c, 43, nil, "auto")
+	}
+	mine := pgInsertNote(t, db, me, "my-note")
+	pub := pgInsertNote(t, db, owner, "jmac-note")
+	pgLinkNote(t, db, pub, jmac)
+	tag(me, mine, "mine")
+	tag(owner, pub, "jmac")
+
+	for _, emb := range [][]float32{nil, vec(1, 0)} {
+		name := "recency"
+		if emb != nil {
+			name = "vector"
 		}
-		if got, err := repo.ListBySource(owner, wip, f); err != nil || sortedFilenames(got) != "john-draft" {
-			t.Fatalf("owner: got=%q err=%v, want john-draft", sortedFilenames(got), err)
-		}
-	})
+		t.Run(name, func(t *testing.T) {
+			hits, err := repo.FindReferences(me, 43, 43, emb, []int{jmac})
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels := map[string]string{}
+			for _, h := range hits {
+				labels[h.Content] = ""
+				if h.SourceName != nil {
+					labels[h.Content] = *h.SourceName
+				}
+			}
+			if want := "map[jmac:jmac mine:]"; fmt.Sprint(labels) != want {
+				t.Errorf("got %v, want %s", labels, want)
+			}
+		})
+	}
 }

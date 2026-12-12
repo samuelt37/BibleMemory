@@ -28,6 +28,9 @@ var (
 	ErrNotFound = errors.New("not found")
 )
 
+// ErrForbidden means the note exists and the caller can read it, but it isn't theirs.
+var ErrForbidden = errors.New("forbidden")
+
 type Service struct {
 	repo          *Repository
 	chunkRepo     *ChunkRepository
@@ -38,10 +41,12 @@ type Service struct {
 	bookListCache   string
 	bookListCacheMu sync.Mutex
 	matchLimiter    *rate.Limiter
+	presignGet      func(ctx context.Context, key string, ttl time.Duration) (string, error)
+	embed           func(ctx context.Context, text string) ([]float32, error)
 }
 
 func NewService(repo *Repository, chunkRepo *ChunkRepository, scriptureRepo *scripture.Repository, r2 *storage.R2Client) *Service {
-	return &Service{
+	s := &Service{
 		repo:          repo,
 		chunkRepo:     chunkRepo,
 		scriptureRepo: scriptureRepo,
@@ -49,6 +54,13 @@ func NewService(repo *Repository, chunkRepo *ChunkRepository, scriptureRepo *scr
 		gemini:        gemini.NewClient(),
 		matchLimiter:  rate.NewLimiter(rate.Every(5*time.Second), 2),
 	}
+	s.presignGet = func(ctx context.Context, key string, ttl time.Duration) (string, error) {
+		return s.r2.PresignedGetURL(ctx, key, ttl)
+	}
+	s.embed = func(ctx context.Context, text string) ([]float32, error) {
+		return EmbedText(ctx, text)
+	}
+	return s
 }
 
 func (s *Service) buildBookList() (string, error) {
@@ -71,6 +83,28 @@ func (s *Service) buildBookList() (string, error) {
 
 	s.bookListCache = strings.Join(parts, ",")
 	return s.bookListCache, nil
+}
+
+// loadOwnedNote loads a note for a mutation. The owner gets the note. Someone
+// who may read it but doesn't own it (a note in a published source) gets
+// ErrForbidden. A private note, a draft in someone else's source, and an unknown
+// id all give ErrNotFound, so hidden notes look exactly like missing ones.
+func (s *Service) loadOwnedNote(callerID, noteID int) (*Note, error) {
+	note, err := s.repo.GetByID(callerID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if note != nil {
+		return note, nil
+	}
+	readable, err := s.repo.GetReadable(callerID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if readable != nil {
+		return nil, ErrForbidden
+	}
+	return nil, ErrNotFound
 }
 
 func (s *Service) UploadNote(ctx context.Context, userID int, file multipart.File, header *multipart.FileHeader, mimeType string) (*Note, error) {
@@ -201,8 +235,21 @@ func (s *Service) CreateTextNote(userID int, title, text string) (*Note, error) 
 	return note, nil
 }
 
+// ListNotes returns the caller's own notes plus the notes in the selected
+// sources they may read. ReadOnly is true for notes the caller doesn't own.
 func (s *Service) ListNotes(ctx context.Context, userID int, f NoteFilter) ([]Note, error) {
-	keyword, err := s.repo.ListByUser(userID, f)
+	notes, err := s.searchNotes(ctx, userID, f)
+	if err != nil {
+		return nil, err
+	}
+	for i := range notes {
+		notes[i].ReadOnly = notes[i].UserID != userID
+	}
+	return notes, nil
+}
+
+func (s *Service) searchNotes(ctx context.Context, userID int, f NoteFilter) ([]Note, error) {
+	keyword, err := s.repo.ListWithSources(userID, f.SourceIDs, f)
 	if err != nil {
 		return nil, err
 	}
@@ -212,13 +259,19 @@ func (s *Service) ListNotes(ctx context.Context, userID int, f NoteFilter) ([]No
 		return keyword, nil
 	}
 
+	// no search text, or an anonymous caller (embedding costs money on our key):
+	// keyword/passage filtering is the whole answer
+	if userID == 0 || len(strings.TrimSpace(f.Query)) < 3 {
+		return keyword, nil
+	}
+
 	// meaning-based matches; any failure falls back to keyword results
-	emb, err := EmbedText(ctx, f.Query)
+	emb, err := s.embed(ctx, f.Query)
 	if err != nil {
 		log.Printf("ListNotes: embed failed, keyword only: %v", err)
 		return keyword, nil
 	}
-	ids, err := s.chunkRepo.SearchNoteIDs(userID, emb, f.BookID, f.Chapter, searchMaxDist, 20, nil)
+	ids, err := s.chunkRepo.SearchNoteIDs(userID, emb, f.BookID, f.Chapter, searchMaxDist, 20, f.SourceIDs)
 	if err != nil {
 		log.Printf("ListNotes: vector search failed, keyword only: %v", err)
 		return keyword, nil
@@ -234,7 +287,7 @@ func (s *Service) ListNotes(ctx context.Context, userID int, f NoteFilter) ([]No
 			extraIDs = append(extraIDs, id)
 		}
 	}
-	extra, err := s.repo.ListByIDs(userID, extraIDs)
+	extra, err := s.repo.ListReadableByIDs(userID, extraIDs)
 	if err != nil {
 		log.Printf("ListNotes: load similar notes failed: %v", err)
 		return keyword, nil
@@ -267,12 +320,9 @@ func (s *Service) GetDownloadURL(ctx context.Context, userID, noteID int) (strin
 }
 
 func (s *Service) DeleteNote(ctx context.Context, userID, noteID int) error {
-	note, err := s.repo.GetByID(userID, noteID)
+	note, err := s.loadOwnedNote(userID, noteID)
 	if err != nil {
 		return err
-	}
-	if note == nil {
-		return fmt.Errorf("note not found")
 	}
 
 	if note.SourceType == "file" && note.R2Key != nil {
@@ -394,12 +444,8 @@ func validRefs(refs []verseRef) []verseRef {
 }
 
 func (s *Service) ReRefNotes(ctx context.Context, userID, noteID int) error {
-	note, err := s.repo.GetByID(userID, noteID)
-	if err != nil {
+	if _, err := s.loadOwnedNote(userID, noteID); err != nil {
 		return err
-	}
-	if note == nil {
-		return ErrNotFound
 	}
 
 	chunks, err := s.chunkRepo.ListByNote(noteID)
@@ -460,12 +506,9 @@ func isRateLimited(err error) bool {
 }
 
 func (s *Service) CreateChunk(ctx context.Context, userID, noteID int, in CreateChunkInput) (*Chunk, error) {
-	note, err := s.repo.GetByID(userID, noteID)
+	note, err := s.loadOwnedNote(userID, noteID)
 	if err != nil {
 		return nil, err
-	}
-	if note == nil {
-		return nil, ErrNotFound
 	}
 
 	embedding, err := s.gemini.EmbedText(ctx, in.Content, 768)
@@ -490,12 +533,8 @@ func (s *Service) CreateChunk(ctx context.Context, userID, noteID int, in Create
 }
 
 func (s *Service) DeleteReference(ctx context.Context, userID, noteID int, ref verseRef) ([]DeletedRef, error) {
-	note, err := s.repo.GetByID(userID, noteID)
-	if err != nil {
+	if _, err := s.loadOwnedNote(userID, noteID); err != nil {
 		return nil, err
-	}
-	if note == nil {
-		return nil, ErrNotFound
 	}
 
 	return s.chunkRepo.DeleteRefs(ctx, userID, noteID, ref)
@@ -633,6 +672,25 @@ func (s *Service) FinishVideoMultipart(ctx context.Context, userID int, key, upl
 	return s.CompleteVideoUpload(ctx, userID, key, filename)
 }
 
+// publicMediaTTL is how long a signed media link stays valid for the public
+// route. It is shorter than the signed-in route (2h) because anyone can pass
+// the link around, so the frontend should re-request on a playback error.
+const publicMediaTTL = 30 * time.Minute
+
+// GetReadableMedia returns a signed URL for a video or image note the caller may
+// read, or nil (no error) when the note has no media. A hidden note and a
+// missing note both give ErrNotFound, and nothing is signed for either.
+func (s *Service) GetReadableMedia(ctx context.Context, callerID, noteID int) (*NoteMedia, error) {
+	note, err := s.repo.GetReadable(callerID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if note == nil {
+		return nil, ErrNotFound
+	}
+	return s.mediaFor(ctx, note, publicMediaTTL)
+}
+
 // GetMedia returns a playable URL for video/image notes, or nil (no error) for anything else.
 func (s *Service) GetMedia(ctx context.Context, userID, noteID int) (*NoteMedia, error) {
 	note, err := s.repo.GetByID(userID, noteID)
@@ -642,6 +700,12 @@ func (s *Service) GetMedia(ctx context.Context, userID, noteID int) (*NoteMedia,
 	if note == nil {
 		return nil, ErrNotFound
 	}
+	return s.mediaFor(ctx, note, 2*time.Hour)
+}
+
+// mediaFor builds a signed URL for video/image notes, or nil (no error) for
+// text, PDFs and anything else.
+func (s *Service) mediaFor(ctx context.Context, note *Note, ttl time.Duration) (*NoteMedia, error) {
 	if note.R2Key == nil || note.MimeType == nil {
 		return nil, nil // text notes
 	}
@@ -656,9 +720,36 @@ func (s *Service) GetMedia(ctx context.Context, userID, noteID int) (*NoteMedia,
 		return nil, nil // pdf, plain text, etc.
 	}
 
-	url, err := s.r2.PresignedGetURL(ctx, *note.R2Key, 2*time.Hour)
+	url, err := s.presignGet(ctx, *note.R2Key, ttl)
 	if err != nil {
 		return nil, err
 	}
 	return &NoteMedia{Type: mediaType, URL: url}, nil
+}
+
+// GetReadableNote returns the note if the caller may read it: their own, or one
+// in a published public source. callerID 0 means an anonymous visitor. A hidden
+// note and a missing note both give ErrNotFound, so callers can't tell them apart.
+func (s *Service) GetReadableNote(callerID, noteID int) (*Note, error) {
+	note, err := s.repo.GetReadable(callerID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if note == nil {
+		return nil, ErrNotFound
+	}
+	return note, nil
+}
+
+// ListReadableChunks returns a note's chunks if the caller may read the note.
+// A hidden note and a missing note both give ErrNotFound.
+func (s *Service) ListReadableChunks(callerID, noteID int) ([]Chunk, error) {
+	note, err := s.repo.GetReadable(callerID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if note == nil {
+		return nil, ErrNotFound
+	}
+	return s.chunkRepo.ListByNote(noteID)
 }

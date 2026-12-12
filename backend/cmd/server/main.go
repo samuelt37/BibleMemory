@@ -9,6 +9,7 @@ import (
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/samuelt37/BibleMemory/internal/database"
 	"github.com/samuelt37/BibleMemory/internal/notes"
+	"github.com/samuelt37/BibleMemory/internal/publicsource"
 	"github.com/samuelt37/BibleMemory/internal/router"
 	"github.com/samuelt37/BibleMemory/internal/scripture"
 	"github.com/samuelt37/BibleMemory/internal/session"
@@ -63,7 +64,11 @@ func main() {
 	summaryService := summary.NewService(scriptureRepo, noteChunkRepo)
 	summaryHandler := summary.NewHandler(summaryService)
 
-	r := router.NewRouter(scriptureHandler, summaryHandler, sessionHandler, noteHandler, userService)
+	publicSourceRepo := publicsource.NewRepository(db)
+	publicSourceService := publicsource.NewService(publicSourceRepo)
+	publicSourceHandler := publicsource.NewHandler(publicSourceService)
+
+	r := router.NewRouter(scriptureHandler, summaryHandler, sessionHandler, noteHandler, publicSourceHandler, userService)
 
 	fmt.Println("Server running on :" + port)
 
