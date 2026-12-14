@@ -2,7 +2,6 @@ package router
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"time"
 
@@ -56,14 +55,6 @@ func NewRouter(
 		scriptureHandler.RegisterRoutes(g)
 	})
 
-	// temporary: shows what the proxy sends, so TrustedProxyHops can be set from real data
-	logClient := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			log.Printf("check: remote=%s xff=%q", r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
-			next.ServeHTTP(w, r)
-		})
-	}
-
 	// limits per client: signed-in users by id, anonymous callers by IP
 	checkLimit := RateLimit(RateLimitConfig{
 		AnonRate:         rate.Every(6 * time.Second), // refills 10 a minute
@@ -74,7 +65,7 @@ func NewRouter(
 	})
 
 	// /check works for both logged-out and logged-in users;
-	r.With(OptionalAuth(userService), logClient, checkLimit).Post("/check", summaryHandler.CheckSummary)
+	r.With(OptionalAuth(userService), checkLimit).Post("/check", summaryHandler.CheckSummary)
 
 	// protected routes — require login
 	r.Group(func(protected chi.Router) {
