@@ -70,7 +70,7 @@ func NewRouter(
 		AnonBurst:        5,                           // a fresh visitor can send 5 at once
 		UserRate:         rate.Every(2 * time.Second), // refills 30 a minute
 		UserBurst:        10,
-		TrustedProxyHops: 1, // confirm from the log line below
+		TrustedProxyHops: 3, // confirm from the log line below
 	})
 
 	// /check works for both logged-out and logged-in users;

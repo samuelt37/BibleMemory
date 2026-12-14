@@ -122,3 +122,28 @@ func TestRateLimit_ZeroHopsIgnoresForwardedHeader(t *testing.T) {
 		t.Errorf("status=%d, want 429: with 0 hops the header must be ignored, so a client can't dodge the limit by changing it", rec.Code)
 	}
 }
+
+func TestRateLimit_RenderProxyChain(t *testing.T) {
+	cfg := rlConfig()
+	cfg.TrustedProxyHops = 3 // client, Cloudflare edge, Render's internal proxy
+	h := rlHandler(cfg)
+
+	// the same visitor, with proxy addresses that change on every request
+	chains := []string{
+		"203.0.113.7, 172.71.151.125, 10.26.3.41",
+		"203.0.113.7, 172.71.150.33, 10.26.3.41",
+		"203.0.113.7, 104.23.160.112, 10.29.105.194",
+	}
+	var codes []int
+	for _, xff := range chains {
+		codes = append(codes, rlSend(h, "[::1]:38222", xff, 0).Code)
+	}
+	if fmt.Sprint(codes) != "[200 200 429]" {
+		t.Errorf("same visitor behind changing proxies: got %v, want [200 200 429]", codes)
+	}
+
+	// a different visitor behind the same proxies has their own bucket
+	if rec := rlSend(h, "[::1]:38222", "198.51.100.9, 172.71.151.125, 10.26.3.41", 0); rec.Code != http.StatusOK {
+		t.Errorf("different visitor: status=%d, want 200", rec.Code)
+	}
+}
