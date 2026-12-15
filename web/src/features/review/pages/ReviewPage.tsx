@@ -15,7 +15,7 @@ import type { ReviewUnit, ReviewResult } from "../types";
 import { useReviewSession } from "../context/ReviewSessionContext";
 import { useSaveSession, useSessionHistory } from "../api/useSessions";
 import { SignedOut, SignInButton, useUser, useAuth } from "@clerk/clerk-react";
-import { BookOpen, Loader2 } from "lucide-react";
+import { BookOpen, Loader2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { NoteView } from "@/features/notes/components/NoteView";
 import { useNavigate } from "react-router-dom";
@@ -23,6 +23,11 @@ import { refColor } from "@/features/references/lib/refColors";
 import type { NoteRef } from "@/features/references/types";
 import { useQuery } from "@tanstack/react-query";
 import { fetchNoteCountsByBook } from "@/features/notes/api/api";
+import {
+  useSelectedSources,
+  usePublicSources,
+  withSources,
+} from "@/features/notes/api/useNotes";
 
 function buildReviewUnits(ranges: BookRange[]): ReviewUnit[] {
   const units: ReviewUnit[] = [];
@@ -62,7 +67,7 @@ function sessionSignatureFromDTO(ranges: ScriptureRangeDTO[]): string {
     .join("|");
 }
 
-function notesUrlForUnit(u: ReviewUnit) {
+function notesUrlForUnit(u: ReviewUnit, sourceIds: number[]) {
   const { start, end } = u.range;
   const params = new URLSearchParams({ book: String(start.bookId) });
 
@@ -71,7 +76,7 @@ function notesUrlForUnit(u: ReviewUnit) {
     params.set("chapter", String(start.chapter));
   }
 
-  return `/notes?${params.toString()}`;
+  return withSources(`/notes?${params.toString()}`, sourceIds);
 }
 
 export function ReviewPage() {
@@ -91,7 +96,15 @@ export function ReviewPage() {
   const { mutate: saveSession } = useSaveSession();
   const { data: history = [] } = useSessionHistory();
   const { isSignedIn } = useUser();
-  const { getToken } = useAuth();
+  const { getToken, isLoaded } = useAuth();
+  const { sourceIds, toggleSource } = useSelectedSources();
+  const { data: sources = [] } = usePublicSources();
+  const [retryIn, setRetryIn] = useState(0);
+  useEffect(() => {
+    if (retryIn <= 0) return;
+    const t = setTimeout(() => setRetryIn((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [retryIn]);
 
   const reviewUnits = buildReviewUnits(ranges);
 
@@ -159,6 +172,7 @@ export function ReviewPage() {
   const { data: noteCounts } = useQuery({
     queryKey: ["note-counts-by-book"],
     queryFn: async () => fetchNoteCountsByBook(await getToken()),
+    enabled: !!isSignedIn,
   });
 
   async function handleCheckAll() {
@@ -210,9 +224,15 @@ export function ReviewPage() {
         body: JSON.stringify({
           scripture: { translation: "KJV", ranges: scriptureRanges },
           answers: answersList,
+          sourceIds,
         }),
         signal: controller.signal,
       });
+
+      if (res.status === 429) {
+        setRetryIn(Number(res.headers.get("Retry-After")) || 10);
+        return;
+      }
 
       if (!res.ok) {
         console.error("Check failed:", res.status);
@@ -254,6 +274,23 @@ export function ReviewPage() {
               onRemove={removeRange}
             />
           ))}
+          {sources
+            .filter((s) => sourceIds.includes(s.id))
+            .map((s) => (
+              <div
+                key={s.id}
+                className="h-10 flex items-center gap-2 rounded-lg border border-primary bg-primary/10 px-3 text-sm"
+              >
+                {s.name}
+                <button
+                  type="button"
+                  onClick={() => toggleSource(s.id)}
+                  aria-label={`Remove ${s.name}`}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
           {isPending ? (
             <div className="h-10 flex items-center gap-2 rounded-lg border border-border px-4 text-sm text-muted-foreground">
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
@@ -320,7 +357,7 @@ export function ReviewPage() {
                 onOpen={(note, colorIndex) => {
                   setOpenNote({ note, colorIndex });
                 }}
-                onViewAllNotes={() => navigate(notesUrlForUnit(u))}
+                onViewAllNotes={() => navigate(notesUrlForUnit(u, sourceIds))}
               />
             ))}
 
@@ -344,12 +381,17 @@ export function ReviewPage() {
       </div>
 
       <div className="border-t bg-background px-6 h-14 flex items-center justify-end shrink-0">
-        <Button onClick={handleCheckAll} disabled={isChecking}>
+        <Button
+          onClick={handleCheckAll}
+          disabled={isChecking || retryIn > 0 || !isLoaded}
+        >
           {isChecking ? (
             <>
               <Loader2 size={16} className="mr-2 animate-spin" />
               Checking...
             </>
+          ) : retryIn > 0 ? (
+            `Try again in ${retryIn} seconds`
           ) : (
             "Check"
           )}

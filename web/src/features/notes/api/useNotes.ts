@@ -4,32 +4,25 @@ import { API_URL } from "@/constants/config";
 import type { Note, NoteFilters } from "../types";
 
 export function useNotesList(filters: NoteFilters = {}) {
-  const { getToken, isSignedIn } = useAuth();
+  const { getToken, isLoaded, isSignedIn, userId } = useAuth();
+  const { sourceIds } = useSelectedSources();
   const { q = "", book = null, chapter = null } = filters;
+  const enabled = isLoaded && (!!isSignedIn || sourceIds.length > 0);
 
   return useQuery({
-    queryKey: ["notes", "list", { q, book, chapter }],
+    queryKey: ["notes", "list", { q, book, chapter, sourceIds, userId }],
     queryFn: async () => {
-      const token = await getToken();
       const params = new URLSearchParams();
+      if (sourceIds.length) params.set("source", sourceIds.join(","));
       if (q) params.set("q", q);
       if (book !== null) params.set("book", book);
       if (book !== null && chapter) params.set("chapter", chapter);
-      const qs = params.toString();
-
-      const res = await fetch(`${API_URL}/notes${qs ? `?${qs}` : ""}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error("Failed to fetch notes");
-      return res.json() as Promise<Note[]>;
+      return fetchNotes(params, await getToken());
     },
-    enabled: !!isSignedIn,
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) => {
-      const notes = query.state.data ?? [];
-      const stillProcessing = notes.some((n) => n.status === "processing");
-      return stillProcessing ? 3000 : false;
-    },
+    enabled,
+    placeholderData: enabled ? keepPreviousData : undefined,
+    refetchInterval: (query) =>
+      query.state.data?.some((n) => n.status === "processing") ? 3000 : false,
   });
 }
 
@@ -84,19 +77,11 @@ export async function fetchNoteDownloadURL(getToken: () => Promise<string | null
 }
 
 export function useNote(noteId: number | null) {
-  const { getToken, isSignedIn } = useAuth();
-
+  const { getToken, isLoaded, userId } = useAuth();
   return useQuery({
-    queryKey: ["notes", noteId],
-    queryFn: async () => {
-      const token = await getToken();
-      const res = await fetch(`${API_URL}/notes/${noteId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error("Failed to fetch note");
-      return res.json();
-    },
-    enabled: noteId !== null && !!isSignedIn,
+    queryKey: ["notes", noteId, userId],
+    queryFn: async () => fetchNote(noteId!, await getToken()),
+    enabled: noteId !== null && isLoaded,
   });
 }
 
@@ -271,5 +256,49 @@ export function useUploadNote() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notes"] });
     },
+  });
+}
+
+import { useSearchParams } from "react-router-dom";
+import { fetchNote, fetchNotes, fetchPublicSources } from "./api";
+
+export function useSelectedSources() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sourceIds = [...new Set(
+    (searchParams.get("source") ?? "")
+      .split(",")
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0),
+  )];
+
+  const toggleSource = (id: number) => {
+    const ids = sourceIds.includes(id)
+      ? sourceIds.filter((s) => s !== id)
+      : [...sourceIds, id];
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (ids.length) next.set("source", ids.join(","));
+      else next.delete("source");
+      return next;
+    }, { replace: true });
+  };
+
+  return { sourceIds, toggleSource };
+}
+
+export function withSources(path: string, ids: number[]) {
+  if (!ids.length) return path;
+  const [base, qs] = path.split("?");
+  const params = new URLSearchParams(qs);
+  params.set("source", ids.join(","));
+  return `${base}?${params}`;
+}
+
+export function usePublicSources() {
+  const { getToken, isLoaded, userId } = useAuth();
+  return useQuery({
+    queryKey: ["public-sources", userId],
+    queryFn: async () => fetchPublicSources(await getToken()),
+    enabled: isLoaded,
   });
 }

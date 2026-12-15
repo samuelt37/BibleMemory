@@ -8,6 +8,8 @@ export type Note = {
   createdAt: string;
   updatedAt: string;
   rawText?: string;
+  sourceName?: string | null; // null = private
+  readOnly?: boolean;
 };
 
 export type NoteFilters = {
@@ -20,3 +22,9 @@ export interface NoteMedia {
   type: "video" | "image";
   url: string;
 }
+
+export type PublicSource = {
+  id: number;
+  name: string;
+  status: "draft" | "published";
+};

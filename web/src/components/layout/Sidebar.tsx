@@ -8,6 +8,7 @@ import {
   Bookmark,
   X,
   Upload,
+  BookOpen,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -23,11 +24,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import {
-  useBooks,
-  dtoToBookRange,
-  type BookInfo,
-} from "@/features/scripture";
+import { useBooks, dtoToBookRange, type BookInfo } from "@/features/scripture";
 import {
   useReviewSession,
   useDeleteSession,
@@ -35,6 +32,11 @@ import {
   useSessionHistory,
   type ReviewSession,
 } from "@/features/review";
+import {
+  useSelectedSources,
+  usePublicSources,
+  withSources,
+} from "@/features/notes/api/useNotes";
 
 function sessionLabel(session: ReviewSession, books: BookInfo[]): string {
   return session.ranges
@@ -151,13 +153,16 @@ export function Sidebar() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const { sourceIds, toggleSource } = useSelectedSources();
+  const { data: sources = [] } = usePublicSources();
+
   const handleSelect = (session: ReviewSession) => {
     const bookRanges = session.ranges.map((dto, i) =>
       dtoToBookRange(dto, books, i + 1),
     );
     loadRanges(bookRanges);
     if (location.pathname !== "/") {
-      navigate("/");
+      navigate(withSources("/", sourceIds));
     }
   };
 
@@ -175,7 +180,7 @@ export function Sidebar() {
         <div className="flex items-center justify-between p-2">
           {open ? (
             <Link
-              to="/"
+              to={withSources("/", sourceIds)}
               className="flex items-center gap-2 px-2 font-semibold hover:opacity-80"
             >
               <img src="/favicon.svg" alt="" className="size-6 shrink-0" />
@@ -192,7 +197,7 @@ export function Sidebar() {
             {/* Prominent, elevated position */}
             {open ? (
               <Link
-                to="/notes"
+                to={withSources("/notes", sourceIds)}
                 className="flex items-center gap-3 rounded-md bg-primary text-primary-foreground px-3 py-2.5 text-sm font-medium hover:bg-primary/90 mb-2"
               >
                 <Upload size={18} className="shrink-0" />
@@ -203,7 +208,7 @@ export function Sidebar() {
                 <TooltipTrigger
                   render={
                     <Link
-                      to="/notes"
+                      to={withSources("/notes", sourceIds)}
                       className="flex items-center justify-center rounded-md bg-primary text-primary-foreground p-2.5 hover:bg-primary/90 mb-2"
                     >
                       <Upload size={18} />
@@ -237,6 +242,46 @@ export function Sidebar() {
             />
           </div>
         </SignedIn>
+        {open && sources.length > 0 && (
+          <div className="flex flex-col gap-1 p-2">
+            <p className="px-3 text-sm font-medium text-muted-foreground">
+              Public notes
+            </p>
+            {sources.map((s) => {
+              const selected = sourceIds.includes(s.id);
+              return (
+                <div
+                  key={s.id}
+                  className={`flex items-center rounded-md hover:bg-muted ${selected ? "bg-primary/10 font-medium" : ""}`}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleSource(s.id)}
+                    className="flex-1 truncate px-3 py-1.5 text-left text-sm"
+                  >
+                    {s.name}
+                    {s.status === "draft" && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        Draft
+                      </span>
+                    )}
+                  </button>
+                  <Link
+                    to={withSources(
+                      "/notes",
+                      selected ? sourceIds : [...sourceIds, s.id],
+                    )}
+                    aria-label={`Browse ${s.name}`}
+                    className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <BookOpen size={14} />
+                  </Link>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex-1" />
 
