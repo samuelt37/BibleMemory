@@ -6,7 +6,7 @@ export async function apiFetch(path: string, token: string | null, init: Request
     ...init,
     headers: {
       ...init.headers,
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.body ? { "Content-Type": "application/json" } : {}),
     },
   });

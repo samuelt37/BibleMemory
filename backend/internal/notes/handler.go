@@ -38,18 +38,14 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Post("/notes/text", h.UploadText)
 	r.Post("/notes/video/upload-url", h.VideoUploadURL)
 	r.Post("/notes/video", h.VideoComplete)
-	r.Get("/notes", h.List)
 	r.Get("/notes/counts-by-book", h.CountsByBook)
 	r.Get("/notes/{id}/download", h.DownloadURL)
-	r.Get("/notes/{id}/chunks", h.ListChunks)
 	r.Delete("/notes/{id}", h.Delete)
-	r.Get("/notes/{id}", h.Get)
 	r.Post("/notes/{id}/rereference", h.ReRefNotes)
 	r.Post("/notes/{id}/chunks", h.CreateChunk)
 	r.Delete("/notes/{id}/refs", h.DeleteRef)
 	r.Post("/notes/video/multipart/start", h.VideoMultipartStart)
 	r.Post("/notes/video/multipart/complete", h.VideoMultipartComplete)
-	r.Get("/notes/{id}/media", h.Media)
 }
 
 const (
@@ -179,15 +175,6 @@ func (h *Handler) UploadText(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(note)
 }
 
-func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	h.listNotes(w, r, userID)
-}
-
 func (h *Handler) listNotes(w http.ResponseWriter, r *http.Request, userID int) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 
@@ -287,69 +274,6 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-
-	note, err := h.service.GetNote(userID, noteID)
-	if err != nil || note == nil {
-		http.Error(w, "note not found", http.StatusNotFound)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
-		"id":         note.ID,
-		"filename":   note.Filename,
-		"sourceType": note.SourceType,
-		"rawText":    note.RawText,
-		"status":     note.Status,
-		"createdAt":  note.CreatedAt,
-	})
-}
-
-func (h *Handler) ListChunks(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid note id", http.StatusBadRequest)
-		return
-	}
-
-	// ownership check, since ListByNote only filters on note id
-	note, err := h.service.repo.GetByID(userID, noteID)
-	if err != nil {
-		http.Error(w, "failed to load note", http.StatusInternalServerError)
-		return
-	}
-	if note == nil {
-		http.Error(w, "note not found", http.StatusNotFound)
-		return
-	}
-
-	chunks, err := h.service.chunkRepo.ListByNote(noteID)
-	if err != nil {
-		log.Printf("list chunks note=%d: %v", noteID, err)
-		http.Error(w, "failed to load chunks", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(chunks)
 }
 
 func (h *Handler) ReRefNotes(w http.ResponseWriter, r *http.Request) {
@@ -609,37 +533,6 @@ func (h *Handler) VideoMultipartComplete(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(note)
-}
-
-func (h *Handler) Media(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	noteID, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-
-	media, err := h.service.GetMedia(r.Context(), userID, noteID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.Error(w, "note not found", http.StatusNotFound)
-			return
-		}
-		log.Printf("media note=%d: %v", noteID, err)
-		http.Error(w, "could not load media", http.StatusInternalServerError)
-		return
-	}
-	if media == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(media)
 }
 
 func (h *Handler) PublicGet(w http.ResponseWriter, r *http.Request) {

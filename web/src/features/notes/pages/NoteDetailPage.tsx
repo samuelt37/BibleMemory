@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import { useAuth } from "@clerk/clerk-react";
 
@@ -28,6 +28,7 @@ export function NoteDetailPage() {
   const { data: books = [] } = useBooks();
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { getToken, isLoaded } = useAuth();
   const { data: note } = useNote(id ? Number(id) : null);
   const canEdit = note?.readOnly === false;

@@ -22,7 +22,6 @@ import (
 var (
 	noteListCols = []string{"id", "user_id", "filename", "source_type", "r2_key", "mime_type", "file_size", "status", "created_at", "updated_at", "source_name"}
 	noteCols     = []string{"id", "user_id", "filename", "source_type", "r2_key", "mime_type", "file_size", "raw_text", "status", "created_at", "updated_at"}
-	chunkCols    = []string{"id", "note_id", "content", "start_seconds", "refs"}
 	refCols      = []string{"chunk_id", "source", "book_id", "chapter", "verse_start", "end_book_id", "end_chapter", "verse_end"}
 
 	fixedNow = time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
@@ -42,6 +41,7 @@ func newTestRouter(t *testing.T, steps ...testutil.Step) (http.Handler, *testuti
 	h := NewHandler(NewService(NewRepository(db), NewChunkRepository(db), nil, nil))
 	r := chi.NewRouter()
 	h.RegisterRoutes(r)
+	h.RegisterPublicRoutes(r)
 	return r, fdb
 }
 
@@ -64,7 +64,7 @@ func call(r http.Handler, method, path, body string, userID int) *httptest.Respo
 
 func TestHandler_List_EmptyReturnsArray(t *testing.T) {
 	r, fdb := newTestRouter(t, testutil.Step{Cols: noteListCols})
-	rec := call(r, http.MethodGet, "/notes", "", testUser)
+	rec := call(r, http.MethodGet, "/public/notes", "", testUser)
 
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
@@ -74,7 +74,7 @@ func TestHandler_List_EmptyReturnsArray(t *testing.T) {
 
 func TestHandler_List_DBErrorReturns500(t *testing.T) {
 	r, _ := newTestRouter(t, testutil.Step{Err: errors.New("db down")})
-	rec := call(r, http.MethodGet, "/notes", "", testUser)
+	rec := call(r, http.MethodGet, "/public/notes", "", testUser)
 
 	if rec.Code != http.StatusInternalServerError { // adjust if you map errors differently
 		t.Fatalf("status=%d, want 500", rec.Code)
@@ -95,54 +95,6 @@ func TestHandler_CountsByBook(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&counts); err != nil || counts["43"] != 2 {
 		t.Fatalf("counts=%+v err=%v", counts, err)
 	}
-}
-
-func TestHandler_Get(t *testing.T) {
-	t.Run("missing note returns 404", func(t *testing.T) {
-		r, _ := newTestRouter(t, testutil.Step{Cols: noteCols})
-		if rec := call(r, http.MethodGet, "/notes/99", "", testUser); rec.Code != http.StatusNotFound {
-			t.Fatalf("status=%d, want 404", rec.Code)
-		}
-	})
-
-	t.Run("found returns 200", func(t *testing.T) {
-		r, _ := newTestRouter(t, testutil.Step{Cols: noteCols, Rows: [][]driver.Value{johnNoteRow()}})
-		if rec := call(r, http.MethodGet, "/notes/1", "", testUser); rec.Code != http.StatusOK {
-			t.Fatalf("status=%d, want 200", rec.Code)
-		}
-	})
-
-	t.Run("non-numeric id is rejected before hitting the DB", func(t *testing.T) {
-		r, fdb := newTestRouter(t) // no steps: any query would error
-		rec := call(r, http.MethodGet, "/notes/abc", "", testUser)
-		if rec.Code != http.StatusBadRequest { // adjust: could be 404 in your router
-			t.Fatalf("status=%d, want 400", rec.Code)
-		}
-		fdb.AssertAllUsed(t)
-	})
-}
-
-func TestHandler_ListChunks(t *testing.T) {
-	refsJSON := `[{"id":11,"bookId":43,"chapter":3,"verseStart":16,"verseEnd":16,"source":"auto","quotes":["loved the world"]}]`
-	r, fdb := newTestRouter(t,
-		testutil.Step{Cols: noteCols, Rows: [][]driver.Value{johnNoteRow()}},
-		testutil.Step{Cols: chunkCols, Rows: [][]driver.Value{
-			{int64(100), int64(1), "For God so loved the world", nil, []byte(refsJSON)},
-		}},
-	)
-	rec := call(r, http.MethodGet, "/notes/1/chunks", "", testUser)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var chunks []Chunk
-	if err := json.NewDecoder(rec.Body).Decode(&chunks); err != nil {
-		t.Fatal(err)
-	}
-	if len(chunks) != 1 || len(chunks[0].Refs) != 1 {
-		t.Fatalf("unexpected chunks: %+v", chunks)
-	}
-	fdb.AssertAllUsed(t)
 }
 
 func TestHandler_CreateChunk_Validation(t *testing.T) {
@@ -237,14 +189,14 @@ func TestHandler_CreateText_Validation(t *testing.T) {
 
 func TestHandler_RequiresAuth(t *testing.T) {
 	routes := []struct{ method, path string }{
-		{http.MethodGet, "/notes"},
+		{http.MethodPost, "/notes"},
 		{http.MethodGet, "/notes/counts-by-book"},
-		{http.MethodGet, "/notes/1"},
-		{http.MethodGet, "/notes/1/chunks"},
+		{http.MethodGet, "/notes/1/download"},
+		{http.MethodDelete, "/notes/1"},
 		{http.MethodPost, "/notes/text"},
+		{http.MethodPost, "/notes/1/rereference"},
 		{http.MethodPost, "/notes/1/chunks"},
 		{http.MethodDelete, "/notes/1/refs"},
-		{http.MethodGet, "/notes/1/media"},
 		{http.MethodPost, "/notes/video/upload-url"},
 	}
 	for _, rt := range routes {
@@ -274,11 +226,11 @@ func TestHandler_List_SourceParam_RealDB(t *testing.T) {
 
 	h := NewHandler(NewService(NewRepository(db), NewChunkRepository(db), nil, nil))
 	r := chi.NewRouter()
-	h.RegisterRoutes(r)
+	h.RegisterPublicRoutes(r)
 
 	list := func(t *testing.T, query string) []Note {
 		t.Helper()
-		rec := call(r, http.MethodGet, "/notes"+query, "", me)
+		rec := call(r, http.MethodGet, "/public/notes"+query, "", me)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 		}

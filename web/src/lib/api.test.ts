@@ -37,9 +37,7 @@ describe("apiFetch", () => {
     await apiFetch("/notes", null);
 
     expect(fetchSpy).toHaveBeenCalledWith(`${API_URL}/notes`, {
-      headers: {
-        Authorization: "Bearer null",
-      },
+      headers: {},
     });
   });
 
@@ -50,4 +48,24 @@ describe("apiFetch", () => {
 
     await expect(apiFetch("/notes", "bad")).rejects.toThrow("unauthorized");
   });
+});
+
+it("sends no Authorization header without a token", async () => {
+  const mock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  globalThis.fetch = mock;
+
+  await apiFetch("/public/sources", null);
+
+  const init = mock.mock.calls[0][1] as RequestInit | undefined;
+  expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+});
+
+it("sends a bearer token when there is one", async () => {
+  const mock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  globalThis.fetch = mock;
+
+  await apiFetch("/public/sources", "tok");
+
+  const init = mock.mock.calls[0][1] as RequestInit | undefined;
+  expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer tok");
 });

@@ -254,11 +254,6 @@ func (s *Service) searchNotes(ctx context.Context, userID int, f NoteFilter) ([]
 		return nil, err
 	}
 
-	// no search text: keyword/passage filtering is the whole answer
-	if len(strings.TrimSpace(f.Query)) < 3 {
-		return keyword, nil
-	}
-
 	// no search text, or an anonymous caller (embedding costs money on our key):
 	// keyword/passage filtering is the whole answer
 	if userID == 0 || len(strings.TrimSpace(f.Query)) < 3 {
@@ -416,10 +411,6 @@ func (s *Service) ProcessNote(ctx context.Context, userID, noteID int) error {
 
 	log.Println("ProcessNote: done, status -> ready")
 	return s.repo.UpdateStatus(noteID, "ready")
-}
-
-func (s *Service) GetNote(userID, noteID int) (*Note, error) {
-	return s.repo.GetByID(userID, noteID)
 }
 
 func (s *Service) EmbedText(ctx context.Context, text string) ([]float32, error) {
@@ -689,18 +680,6 @@ func (s *Service) GetReadableMedia(ctx context.Context, callerID, noteID int) (*
 		return nil, ErrNotFound
 	}
 	return s.mediaFor(ctx, note, publicMediaTTL)
-}
-
-// GetMedia returns a playable URL for video/image notes, or nil (no error) for anything else.
-func (s *Service) GetMedia(ctx context.Context, userID, noteID int) (*NoteMedia, error) {
-	note, err := s.repo.GetByID(userID, noteID)
-	if err != nil {
-		return nil, err
-	}
-	if note == nil {
-		return nil, ErrNotFound
-	}
-	return s.mediaFor(ctx, note, 2*time.Hour)
 }
 
 // mediaFor builds a signed URL for video/image notes, or nil (no error) for

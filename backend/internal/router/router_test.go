@@ -112,7 +112,7 @@ func TestNewRouter(t *testing.T) {
 	})
 
 	t.Run("protected routes require auth", func(t *testing.T) {
-		for _, path := range []string{"/sessions/history", "/notes"} {
+		for _, path := range []string{"/sessions/history", "/notes/counts-by-book"} {
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			if rec.Code != http.StatusUnauthorized {
