@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchChunks } from "@/features/references";
 import {
   createChunk,
   deleteRef,
