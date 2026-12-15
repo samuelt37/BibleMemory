@@ -12,7 +12,7 @@ const session = vi.hoisted(() => {
     loadVersion: 0,
     answers: {},
     results: {},
-    setRanges: () => {},
+    setRanges: (_update: unknown) => {}, // NEW: takes an argument
     setAnswers: () => {},
     setResults: () => {},
     newRangeId: () => 2,
@@ -33,7 +33,12 @@ vi.mock("@clerk/clerk-react", () => ({
 vi.mock("@/features/scripture", () => ({
   useBooks: () => ({ data: [], isPending: false, isError: false }),
   RangeCard: () => null,
-  BookSelect: () => null,
+  // NEW: a fake picker that adds John when clicked
+  BookSelect: ({ onChange }: { onChange: (b: unknown) => void }) => (
+    <button onClick={() => onChange({ id: 43, book: "John", chapters: 21 })}>
+      add john
+    </button>
+  ),
   bookRangeToDTO: () => ({}),
 }));
 vi.mock("../context/ReviewSessionContext", () => ({
@@ -86,4 +91,14 @@ it("sends sourceIds and shows the wait on a 429", async () => {
   expect(
     JSON.parse(fetchMock.mock.calls[0][1].body as string).sourceIds,
   ).toEqual([1]);
+});
+
+it("adds a book as chapter 1 to chapter 1", () => {
+  const setRanges = vi.spyOn(session, "setRanges");
+  renderPage();
+  fireEvent.click(screen.getByText("add john"));
+
+  const update = setRanges.mock.calls[0][0] as (prev: unknown[]) => unknown[];
+  const chapterOne = { book: "John", bookId: 43, chapter: 1, verse: null };
+  expect(update([])).toEqual([{ id: 2, start: chapterOne, end: chapterOne }]);
 });

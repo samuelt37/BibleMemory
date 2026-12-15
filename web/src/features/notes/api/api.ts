@@ -51,7 +51,7 @@ export async function fetchNoteMedia(
   noteId: number,
   token: string | null,
 ): Promise<NoteMedia | null> {
-  const res = await apiFetch(`/notes/${noteId}/media`, token);
+  const res = await apiFetch(`/public/notes/${noteId}/media`, token);
   if (res.status === 204) return null; // pdf, text, etc.
   if (!res.ok) throw new Error("failed to load media");
   return res.json();

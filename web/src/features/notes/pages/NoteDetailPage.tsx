@@ -22,12 +22,15 @@ import { refKey } from "@/features/references/lib/ref";
 import { useRangeHighlight, scrollToText } from "../hooks/useRangeHighlight";
 import { NoteMediaViewer } from "../components/NoteMediaViewer";
 import type { NoteMedia } from "../types";
+import { useNote } from "../api/useNotes";
 
 export function NoteDetailPage() {
   const { data: books = [] } = useBooks();
   const { id } = useParams();
   const navigate = useNavigate();
-  const { getToken } = useAuth();
+  const { getToken, isLoaded } = useAuth();
+  const { data: note } = useNote(id ? Number(id) : null);
+  const canEdit = note?.readOnly === false;
 
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -38,6 +41,7 @@ export function NoteDetailPage() {
   const { selection, clear } = useTextSelection(noteRef);
 
   const loadChunks = useCallback(async () => {
+    if (!isLoaded) return;
     const noteId = Number(id);
     if (!id || Number.isNaN(noteId)) return;
     setChunksLoading(true);
@@ -50,7 +54,7 @@ export function NoteDetailPage() {
     } finally {
       setChunksLoading(false);
     }
-  }, [id, getToken]);
+  }, [id, getToken, isLoaded]);
 
   useEffect(() => {
     loadChunks();
@@ -60,6 +64,7 @@ export function NoteDetailPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
+    if (!isLoaded) return;
     const noteId = Number(id);
     if (!id || Number.isNaN(noteId)) return;
     let cancelled = false;
@@ -75,7 +80,7 @@ export function NoteDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, getToken]);
+  }, [id, getToken, isLoaded]);
 
   async function handleRetagged() {
     await loadChunks();
@@ -87,7 +92,7 @@ export function NoteDetailPage() {
     color: HighlightColor;
   } | null>(null);
 
-  const active = pending?.selection ?? selection;
+  const active = canEdit ? (pending?.selection ?? selection) : null;
 
   const cancelPending = useCallback(() => setPending(null), []);
 
@@ -235,7 +240,9 @@ export function NoteDetailPage() {
             Back to notes
           </button>
 
-          {id && <RetagButton noteId={Number(id)} onDone={handleRetagged} />}
+          {id && canEdit && (
+            <RetagButton noteId={Number(id)} onDone={handleRetagged} />
+          )}
         </div>
 
         {id ? (
@@ -271,7 +278,7 @@ export function NoteDetailPage() {
               <RefsBox
                 chunks={chunks}
                 loading={chunksLoading}
-                onDelete={handleDeleteRef}
+                onDelete={canEdit ? handleDeleteRef : undefined}
                 onHoverRef={setHoveredRef}
                 onSelectRef={handleSelectRef}
                 pinnedKey={pinnedRef ? refKey(pinnedRef) : null}

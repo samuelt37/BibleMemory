@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fetchChunks } from "@/features/references";
 import {
   createChunk,
   deleteRef,
@@ -58,3 +59,11 @@ describe("notes api", () => {
     });
   });
 });
+
+  it("fetchNoteMedia uses the public route", async () => {
+    const mock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    globalThis.fetch = mock;
+
+    await fetchNoteMedia(5, null);
+    expect(String(mock.mock.calls[0][0])).toContain("/public/notes/5/media");
+  });

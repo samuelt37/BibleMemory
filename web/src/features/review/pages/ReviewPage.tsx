@@ -164,7 +164,7 @@ export function ReviewPage() {
       {
         id,
         start: { ...pos },
-        end: { ...pos, chapter: book.chapters },
+        end: { ...pos },
       },
     ]);
   };
