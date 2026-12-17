@@ -2,12 +2,18 @@ import { useState, useRef, useEffect } from "react";
 import {
   Upload,
   FileText,
+  MoreHorizontal,
   X,
-  Download,
   Type,
   Loader2,
   AlertCircle,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import {
   useNotesList,
@@ -15,6 +21,7 @@ import {
   useUploadTextNote,
   useDeleteNote,
   fetchNoteDownloadURL,
+  useCanPublish,
 } from "../api/useNotes";
 import { useAuth } from "@clerk/clerk-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -22,6 +29,7 @@ import { useBooks, BookSelect } from "@/features/scripture";
 import { useQuery } from "@tanstack/react-query";
 import { fetchNoteCountsByBook } from "../api/api";
 import { useUploads, startUpload, dismissUpload } from "../uploads/uploadStore";
+import { AddToSourceDialog } from "../components/AddToSourceDialog";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -65,6 +73,10 @@ export function NotesPage() {
   const [searchText, setSearchText] = useState(q);
 
   const activeUploads = useUploads();
+
+  const [sourcesFor, setSourcesFor] = useState<number | null>(null);
+  const { data: permissions } = useCanPublish();
+  const canPublish = permissions?.canPublish === true;
 
   const { data: noteCounts } = useQuery({
     queryKey: ["note-counts-by-book"],
@@ -365,25 +377,37 @@ export function NotesPage() {
                       {statusLabel(note.status)}
                     </p>
                   </div>
-                  {canEdit && note.sourceType === "file" && (
-                    <button
-                      type="button"
-                      onClick={() => handleDownload(note.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-accent/10 hover:text-foreground"
-                      aria-label="Download"
-                    >
-                      <Download className="size-4" />
-                    </button>
-                  )}
                   {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => deleteNote(note.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-accent/10 hover:text-foreground"
-                      aria-label="Remove note"
-                    >
-                      <X className="size-4" />
-                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        aria-label="More actions"
+                        className="rounded p-1 text-muted-foreground hover:bg-accent/10 hover:text-foreground"
+                      >
+                        <MoreHorizontal className="size-4" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-48">
+                        {canPublish && (
+                          <DropdownMenuItem
+                            onClick={() => setSourcesFor(note.id)}
+                          >
+                            Add to source…
+                          </DropdownMenuItem>
+                        )}
+                        {note.sourceType === "file" && (
+                          <DropdownMenuItem
+                            onClick={() => handleDownload(note.id)}
+                          >
+                            Download
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          variant="destructive"
+                          onClick={() => deleteNote(note.id)}
+                        >
+                          Delete
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   )}
                 </div>
               );
@@ -391,6 +415,11 @@ export function NotesPage() {
           </div>
         )}
       </div>
+      <AddToSourceDialog
+        noteId={sourcesFor ?? 0}
+        open={sourcesFor !== null}
+        onOpenChange={(o) => !o && setSourcesFor(null)}
+      />
     </div>
   );
 }

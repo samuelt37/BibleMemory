@@ -9,6 +9,8 @@ import {
   X,
   Upload,
   BookOpen,
+  Send,
+  EyeOff,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -35,8 +37,12 @@ import {
 import {
   useSelectedSources,
   usePublicSources,
+  useCanPublish,
+  usePublishSource,
+  useUnpublishSource,
   withSources,
 } from "@/features/notes/api/useNotes";
+import type { PublicSource } from "@/features/notes/types";
 
 function sessionLabel(session: ReviewSession, books: BookInfo[]): string {
   return session.ranges
@@ -156,6 +162,11 @@ export function Sidebar() {
   const { sourceIds, toggleSource } = useSelectedSources();
   const { data: sources = [] } = usePublicSources();
 
+  const { data: permissions } = useCanPublish();
+  const canPublish = permissions?.canPublish === true;
+  const { mutate: publish } = usePublishSource();
+  const { mutate: unpublish } = useUnpublishSource();
+
   const handleSelect = (session: ReviewSession) => {
     const bookRanges = session.ranges.map((dto, i) =>
       dtoToBookRange(dto, books, i + 1),
@@ -168,6 +179,18 @@ export function Sidebar() {
 
   const handleDelete = (session: ReviewSession) => {
     deleteSession(session.id);
+  };
+
+  const handlePublish = (s: PublicSource) => {
+    const n = s.pendingCount;
+    const notes = `${n} note${n === 1 ? "" : "s"}`;
+    if (
+      window.confirm(
+        `Publish ${notes} in "${s.name}"? Anyone, including people who are not signed in, will be able to read ${n === 1 ? "it" : "them"}.`,
+      )
+    ) {
+      publish(s.id);
+    }
   };
 
   return (
@@ -275,6 +298,26 @@ export function Sidebar() {
                     aria-label={`Browse ${s.name}`}
                     className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
                   >
+                    {s.owned && canPublish && s.pendingCount > 0 && (
+                      <button
+                        type="button"
+                        aria-label={`Publish ${s.pendingCount} new note${s.pendingCount === 1 ? "" : "s"} in ${s.name}`}
+                        onClick={() => handlePublish(s)}
+                        className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
+                      >
+                        <Send size={14} />
+                      </button>
+                    )}
+                    {s.owned && s.status === "published" && (
+                      <button
+                        type="button"
+                        aria-label={`Unpublish ${s.name}`}
+                        onClick={() => unpublish(s.id)}
+                        className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
+                      >
+                        <EyeOff size={14} />
+                      </button>
+                    )}
                     <BookOpen size={14} />
                   </Link>
                 </div>

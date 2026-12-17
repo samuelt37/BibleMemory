@@ -260,7 +260,7 @@ export function useUploadNote() {
 }
 
 import { useSearchParams } from "react-router-dom";
-import { fetchNote, fetchNotes, fetchPublicSources } from "./api";
+import { fetchNote, fetchNotes, fetchPermissions, fetchPublicSources, publishSource, unpublishSource } from "./api";
 
 export function useSelectedSources() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -302,3 +302,27 @@ export function usePublicSources() {
     enabled: isLoaded,
   });
 }
+
+export function useCanPublish() {
+  const { getToken, isLoaded, isSignedIn, userId } = useAuth();
+  return useQuery({
+    queryKey: ["permissions", userId],
+    queryFn: async () => fetchPermissions(await getToken()),
+    enabled: isLoaded && !!isSignedIn,
+  });
+}
+
+function useSourceMutation(call: (id: number, token: string | null) => Promise<unknown>) {
+  const { getToken } = useAuth();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (sourceId: number) => call(sourceId, await getToken()),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["public-sources"] });
+      queryClient.invalidateQueries({ queryKey: ["notes"] });
+    },
+  });
+}
+
+export const usePublishSource = () => useSourceMutation(publishSource);
+export const useUnpublishSource = () => useSourceMutation(unpublishSource);
