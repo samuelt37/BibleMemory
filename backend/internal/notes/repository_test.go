@@ -112,10 +112,38 @@ func pgInsertSource(t *testing.T, db *sql.DB, ownerID int, name, status string) 
 	return id
 }
 
+// pgLinkNote links a note into a source the way the app will: live when the
+// source is published, pending (published_at NULL) otherwise.
 func pgLinkNote(t *testing.T, db *sql.DB, noteID, sourceID int) {
 	t.Helper()
-	if _, err := db.Exec(`UPDATE notes SET public_source_id = $1 WHERE id = $2`, sourceID, noteID); err != nil {
+	if _, err := db.Exec(
+		`INSERT INTO public_source_notes (source_id, note_id, published_at)
+		 SELECT id, $2, CASE WHEN status = 'published' THEN now() END
+		 FROM public_sources WHERE id = $1
+		 ON CONFLICT (source_id, note_id) DO NOTHING`,
+		sourceID, noteID,
+	); err != nil {
 		t.Fatalf("link note: %v", err)
+	}
+}
+
+func pgLinkNoteLive(t *testing.T, db *sql.DB, noteID, sourceID int) {
+	t.Helper()
+	if _, err := db.Exec(
+		`INSERT INTO public_source_notes (source_id, note_id, published_at) VALUES ($1, $2, now())`,
+		sourceID, noteID,
+	); err != nil {
+		t.Fatalf("link note live: %v", err)
+	}
+}
+
+func pgLinkNotePending(t *testing.T, db *sql.DB, noteID, sourceID int) {
+	t.Helper()
+	if _, err := db.Exec(
+		`INSERT INTO public_source_notes (source_id, note_id) VALUES ($1, $2)`,
+		sourceID, noteID,
+	); err != nil {
+		t.Fatalf("link note pending: %v", err)
 	}
 }
 
@@ -593,7 +621,7 @@ func TestAccess_Unpublishing_HidesNotesAgain(t *testing.T) {
 	pgLinkNote(t, db, noteID, src)
 	assertReadable(t, repo, other, noteID, true)
 
-	if _, err := db.Exec(`UPDATE public_sources SET status = 'draft' WHERE id = $1`, src); err != nil {
+	if _, err := db.Exec(`UPDATE public_source_notes SET published_at = NULL WHERE source_id = $1`, src); err != nil {
 		t.Fatal(err)
 	}
 	assertReadable(t, repo, other, noteID, false)
@@ -992,5 +1020,121 @@ func TestChunkRepo_FindReferences_SaysWhereHitsCameFrom(t *testing.T) {
 				t.Errorf("got %v, want %s", labels, want)
 			}
 		})
+	}
+}
+
+func TestNoteInTwoSources_AppearsOnce(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	chunks := NewChunkRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	piper := pgInsertSource(t, db, owner, "piper", "published")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+
+	note := pgInsertNote(t, db, owner, "shared")
+	pgLinkNoteLive(t, db, note, piper)
+	pgLinkNoteLive(t, db, note, jmac)
+	c := pgInsertChunk(t, db, owner, note, "shared-chunk", vec(1, 0))
+	pgInsertRef(t, db, owner, note, c, 43, nil, "auto")
+	both := []int{piper, jmac}
+
+	t.Run("list", func(t *testing.T) {
+		got, err := repo.ListWithSources(me, both, NoteFilter{})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d notes err=%v, want 1", len(got), err)
+		}
+		if got[0].SourceName == nil || *got[0].SourceName != "jmac" {
+			t.Errorf("SourceName = %v, want jmac (first alphabetically)", got[0].SourceName)
+		}
+	})
+	t.Run("by ids", func(t *testing.T) {
+		got, err := repo.ListReadableByIDs(me, []int{note})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d notes err=%v, want 1", len(got), err)
+		}
+	})
+	for _, emb := range [][]float32{nil, vec(1, 0)} {
+		t.Run(fmt.Sprintf("find references (embedding=%v)", emb != nil), func(t *testing.T) {
+			hits, err := chunks.FindReferences(me, 43, 43, emb, both)
+			if err != nil || len(hits) != 1 {
+				t.Fatalf("got %d hits err=%v, want 1", len(hits), err)
+			}
+		})
+	}
+	t.Run("search", func(t *testing.T) {
+		ids, err := chunks.SearchNoteIDs(me, vec(1, 0), nil, nil, 0.5, 10, both)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("got %v err=%v, want one id", ids, err)
+		}
+	})
+}
+
+func TestPendingNote_HiddenFromOthersUntilPublished(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	chunks := NewChunkRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	src := pgInsertSource(t, db, owner, "jmac", "published")
+
+	live := pgInsertNote(t, db, owner, "live")
+	pending := pgInsertNote(t, db, owner, "pending")
+	pgLinkNoteLive(t, db, live, src)
+	pgLinkNotePending(t, db, pending, src)
+	for _, id := range []int{live, pending} {
+		c := pgInsertChunk(t, db, owner, id, fmt.Sprint("chunk-", id), vec(1, 0))
+		pgInsertRef(t, db, owner, id, c, 43, nil, "auto")
+	}
+
+	check := func(label string, wantOthers, wantOwner string) {
+		t.Helper()
+		got, err := repo.ListWithSources(me, []int{src}, NoteFilter{})
+		if err != nil || sortedFilenames(got) != wantOthers {
+			t.Errorf("%s: other user sees %q err=%v, want %q", label, sortedFilenames(got), err, wantOthers)
+		}
+		got, err = repo.ListWithSources(0, []int{src}, NoteFilter{})
+		if err != nil || sortedFilenames(got) != wantOthers {
+			t.Errorf("%s: anonymous sees %q err=%v, want %q", label, sortedFilenames(got), err, wantOthers)
+		}
+		got, err = repo.ListWithSources(owner, []int{src}, NoteFilter{})
+		if err != nil || sortedFilenames(got) != wantOwner {
+			t.Errorf("%s: owner sees %q err=%v, want %q", label, sortedFilenames(got), err, wantOwner)
+		}
+	}
+
+	check("before publishing", "live", "live,pending")
+	assertReadable(t, repo, me, pending, false)
+	assertReadable(t, repo, 0, pending, false)
+	assertReadable(t, repo, owner, pending, true)
+	hits, err := chunks.FindReferences(me, 43, 43, nil, []int{src})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("find references: got %d hits err=%v, want only the live note's chunk", len(hits), err)
+	}
+
+	if _, err := db.Exec(
+		`UPDATE public_source_notes SET published_at = now() WHERE source_id = $1 AND published_at IS NULL`, src,
+	); err != nil {
+		t.Fatal(err)
+	}
+	check("after publishing", "live,pending", "live,pending")
+	assertReadable(t, repo, me, pending, true)
+}
+
+func TestSourceName_NeverShowsAPendingSource(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	staged := pgInsertSource(t, db, owner, "aaa-staged", "draft")
+	live := pgInsertSource(t, db, owner, "piper", "published")
+
+	note := pgInsertNote(t, db, owner, "n")
+	pgLinkNotePending(t, db, note, staged) // sorts first, but readers must not see it
+	pgLinkNoteLive(t, db, note, live)
+
+	got, err := repo.ListWithSources(me, []int{live}, NoteFilter{})
+	if err != nil || len(got) != 1 || got[0].SourceName == nil || *got[0].SourceName != "piper" {
+		t.Fatalf("got %+v err=%v, want one note labeled piper", got, err)
 	}
 }

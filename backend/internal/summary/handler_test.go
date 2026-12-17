@@ -22,7 +22,10 @@ func TestHandler_CheckSummary_SourceIDsInJSONReachRetrieval_RealDB(t *testing.T)
 	jmac := pgID(t, db, `INSERT INTO public_sources (name, owner_user_id, status) VALUES ('jmac', $1, 'published') RETURNING id`, owner)
 	wip := pgID(t, db, `INSERT INTO public_sources (name, owner_user_id, status) VALUES ('wip', $1, 'draft') RETURNING id`, owner)
 	for name, src := range map[string]int{"jmac": jmac, "wip": wip} {
-		noteID := pgID(t, db, `INSERT INTO notes (user_id, filename, public_source_id) VALUES ($1, $2, $3) RETURNING id`, owner, name, src)
+		noteID := pgID(t, db, `INSERT INTO notes (user_id, filename) VALUES ($1, $2) RETURNING id`, owner, name)
+		pgExec(t, db, `INSERT INTO public_source_notes (source_id, note_id, published_at)
+			SELECT id, $2, CASE WHEN status = 'published' THEN now() END
+			FROM public_sources WHERE id = $1`, src, noteID)
 		chunkID := pgID(t, db, `INSERT INTO note_chunks (note_id, user_id, content) VALUES ($1, $2, $3) RETURNING id`, noteID, owner, "CHUNK-"+name)
 		pgExec(t, db, `INSERT INTO chunk_refs (user_id, note_id, chunk_id, book_id, chapter) VALUES ($1, $2, $3, 43, 3)`, owner, noteID, chunkID)
 	}

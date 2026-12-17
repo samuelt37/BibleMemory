@@ -18,26 +18,40 @@ func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
-// readableBy is the single definition of who may read a note: its owner, or
-// anyone (including anonymous visitors, callerID 0) if the note belongs to a
-// published public source. noteAlias is the notes table alias in the query
-// (e.g. "n"); callerParam is the placeholder holding the caller's user id.
+// liveInSource is true for a note that has at least one published link.
 func readableBy(noteAlias, callerParam string) string {
 	return fmt.Sprintf(
 		`(%[1]s.user_id = %[2]s OR EXISTS (
-			SELECT 1 FROM public_sources ps
-			WHERE ps.id = %[1]s.public_source_id AND ps.status = 'published'))`,
+			SELECT 1 FROM public_source_notes psn
+			WHERE psn.note_id = %[1]s.id AND psn.published_at IS NOT NULL))`,
 		noteAlias, callerParam,
 	)
 }
 
-// searchableBy narrows readableBy for retrieval: the caller's own notes, plus
-// notes in the sources they selected (sourcesParam holds an int[]). A published
-// source that was not selected stays out of the results.
+// searchableBy: the caller's own notes, plus notes that are live in one of the
+// selected sources (sourcesParam holds an int[]). EXISTS, not a join, so a note
+// in two selected sources is returned once.
 func searchableBy(noteAlias, callerParam, sourcesParam string) string {
 	return fmt.Sprintf(
-		`(%[4]s AND (%[1]s.user_id = %[2]s OR %[1]s.public_source_id = ANY(%[3]s::int[])))`,
-		noteAlias, callerParam, sourcesParam, readableBy(noteAlias, callerParam),
+		`(%[1]s.user_id = %[2]s OR EXISTS (
+			SELECT 1 FROM public_source_notes psn
+			WHERE psn.note_id = %[1]s.id
+			  AND psn.published_at IS NOT NULL
+			  AND psn.source_id = ANY(%[3]s::int[])))`,
+		noteAlias, callerParam, sourcesParam,
+	)
+}
+
+// sourceNameOf is one label per note: the first live source by name. Pending
+// links are never shown.
+func sourceNameOf(noteAlias, callerParam string) string {
+	return fmt.Sprintf(
+		`(SELECT ps.name FROM public_source_notes psn
+		  JOIN public_sources ps ON ps.id = psn.source_id
+		  WHERE psn.note_id = %[1]s.id
+		    AND (psn.published_at IS NOT NULL OR ps.owner_user_id = %[2]s)
+		  ORDER BY ps.name LIMIT 1)`,
+		noteAlias, callerParam,
 	)
 }
 
@@ -111,9 +125,8 @@ func (r *Repository) ListReadableByIDs(callerID int, ids []int) ([]Note, error) 
 		return nil, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, src.name
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, `+sourceNameOf("n", "$2")+`
 		 FROM notes n
-		 LEFT JOIN public_sources src ON src.id = n.public_source_id
 		 WHERE n.id = ANY($1)
 		   AND `+readableBy("n", "$2"),
 		pq.Array(ids), callerID,
@@ -235,10 +248,9 @@ func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, que
 	// published source. userID 0 (anonymous) matches no chunk of its own.
 	visible := searchableBy("n", "$1", "$4")
 
-	query := `SELECT c.id, c.note_id, n.filename, c.content, src.name
+	query := `SELECT c.id, c.note_id, n.filename, c.content, ` + sourceNameOf("n", "$1") + `
 			FROM note_chunks c
 			JOIN notes n ON n.id = c.note_id
-			LEFT JOIN public_sources src ON src.id = n.public_source_id
 			WHERE ` + visible + `
 			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
@@ -247,10 +259,9 @@ func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, que
 	args := []any{userID, loBook, hiBook, pq.Array(sourceIDs)}
 
 	if queryEmb != nil {
-		query = `SELECT c.id, c.note_id, n.filename, c.content, src.name
+		query = `SELECT c.id, c.note_id, n.filename, c.content, ` + sourceNameOf("n", "$1") + `
 			FROM note_chunks c
 			JOIN notes n ON n.id = c.note_id
-			LEFT JOIN public_sources src ON src.id = n.public_source_id
 			WHERE ` + visible + `
 			AND EXISTS (SELECT 1 FROM chunk_refs cr
 						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
@@ -518,9 +529,8 @@ func (r *Repository) GetReadable(callerID, noteID int) (*Note, error) {
 // belong to a source. callerID 0 means an anonymous visitor.
 func (r *Repository) ListWithSources(callerID int, sourceIDs []int, f NoteFilter) ([]Note, error) {
 	rows, err := r.db.Query(
-		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, src.name
+		`SELECT n.id, n.user_id, n.filename, n.source_type, n.r2_key, n.mime_type, n.file_size, n.status, n.created_at, n.updated_at, `+sourceNameOf("n", "$1")+`
 		 FROM notes n
-		 LEFT JOIN public_sources src ON src.id = n.public_source_id
 		 WHERE `+searchableBy("n", "$1", "$2")+`
 		   AND ($3::text = '' OR n.filename ILIKE '%' || $3 || '%' OR n.raw_text ILIKE '%' || $3 || '%')
 		   AND ($4::int IS NULL OR EXISTS (

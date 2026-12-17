@@ -127,3 +127,21 @@ CREATE TABLE IF NOT EXISTS memory_sessions (
     bookmarked BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS public_source_notes (
+    source_id    INT NOT NULL REFERENCES public_sources(id) ON DELETE CASCADE,
+    note_id      INT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    published_at TIMESTAMPTZ,  -- NULL = pending, not visible to readers
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, note_id)
+);
+CREATE INDEX IF NOT EXISTS idx_psn_note ON public_source_notes (note_id);
+
+INSERT INTO public_source_notes (source_id, note_id, published_at)
+SELECT n.public_source_id, n.id,
+       CASE WHEN ps.status = 'published' THEN now() END
+FROM notes n
+JOIN public_sources ps ON ps.id = n.public_source_id
+ON CONFLICT DO NOTHING;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS can_publish_sources BOOLEAN NOT NULL DEFAULT false;

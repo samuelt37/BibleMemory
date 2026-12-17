@@ -72,6 +72,7 @@ func NewRouter(
 		protected.Use(RequireAuth(userService))
 		sessionHandler.RegisterRoutes(protected)
 		noteHandler.RegisterRoutes(protected)
+		publicSourceHandler.RegisterProtectedRoutes(protected)
 	})
 
 	return r

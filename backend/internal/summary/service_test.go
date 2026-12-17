@@ -44,7 +44,9 @@ func TestCheckSummary_RetrievesFromSelectedSources_RealDB(t *testing.T) {
 	addNote := func(userID int, name string, sourceID int) {
 		noteID := pgID(t, db, `INSERT INTO notes (user_id, filename) VALUES ($1, $2) RETURNING id`, userID, name)
 		if sourceID != 0 {
-			pgExec(t, db, `UPDATE notes SET public_source_id = $1 WHERE id = $2`, sourceID, noteID)
+			pgExec(t, db, `INSERT INTO public_source_notes (source_id, note_id, published_at)
+				SELECT id, $2, CASE WHEN status = 'published' THEN now() END
+				FROM public_sources WHERE id = $1`, sourceID, noteID)
 		}
 		chunkID := pgID(t, db, `INSERT INTO note_chunks (note_id, user_id, content) VALUES ($1, $2, $3) RETURNING id`,
 			noteID, userID, "CHUNK-"+name)
@@ -125,7 +127,9 @@ func TestCheckSummary_NotesSayWhereTheyCameFrom_RealDB(t *testing.T) {
 	addNote := func(userID int, name string, sourceID int) int {
 		noteID := pgID(t, db, `INSERT INTO notes (user_id, filename) VALUES ($1, $2) RETURNING id`, userID, name)
 		if sourceID != 0 {
-			pgExec(t, db, `UPDATE notes SET public_source_id = $1 WHERE id = $2`, sourceID, noteID)
+			pgExec(t, db, `INSERT INTO public_source_notes (source_id, note_id, published_at)
+				SELECT id, $2, CASE WHEN status = 'published' THEN now() END
+				FROM public_sources WHERE id = $1`, sourceID, noteID)
 		}
 		chunkID := pgID(t, db, `INSERT INTO note_chunks (note_id, user_id, content) VALUES ($1, $2, $3) RETURNING id`,
 			noteID, userID, "chunk of "+name)

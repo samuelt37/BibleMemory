@@ -112,11 +112,20 @@ func TestNewRouter(t *testing.T) {
 	})
 
 	t.Run("protected routes require auth", func(t *testing.T) {
-		for _, path := range []string{"/sessions/history", "/notes/counts-by-book"} {
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/sessions/history"},
+			{http.MethodGet, "/notes/counts-by-book"},
+			{http.MethodPost, "/public/sources"},
+			{http.MethodPost, "/public/sources/1/publish"},
+			{http.MethodPost, "/public/sources/1/unpublish"},
+			{http.MethodGet, "/notes/1/sources"},
+			{http.MethodPut, "/notes/1/sources"},
+			{http.MethodGet, "/me/permissions"},
+		} {
 			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("GET %s without token status = %d, want 401", path, rec.Code)
+				t.Errorf("%s %s without token status = %d, want 401", tc.method, tc.path, rec.Code)
 			}
 		}
 	})
