@@ -11,6 +11,7 @@ import {
   BookOpen,
   Send,
   EyeOff,
+  Globe,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -41,8 +42,8 @@ import {
   usePublishSource,
   useUnpublishSource,
   withSources,
-} from "@/features/notes/api/useNotes";
-import type { PublicSource } from "@/features/notes/types";
+  type PublicSource,
+} from "@/features/sources";
 
 function sessionLabel(session: ReviewSession, books: BookInfo[]): string {
   return session.ranges
@@ -159,7 +160,8 @@ export function Sidebar() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const { sourceIds, toggleSource } = useSelectedSources();
+  const [sourcesOpen, setSourcesOpen] = useState(true);
+  const { sourceIds, onlySources, selectOnly } = useSelectedSources();
   const { data: sources = [] } = usePublicSources();
 
   const { data: permissions } = useCanPublish();
@@ -173,7 +175,7 @@ export function Sidebar() {
     );
     loadRanges(bookRanges);
     if (location.pathname !== "/") {
-      navigate(withSources("/", sourceIds));
+      navigate(withSources("/", sourceIds, onlySources));
     }
   };
 
@@ -203,7 +205,7 @@ export function Sidebar() {
         <div className="flex items-center justify-between p-2">
           {open ? (
             <Link
-              to={withSources("/", sourceIds)}
+              to={withSources("/", sourceIds, onlySources)}
               className="flex items-center gap-2 px-2 font-semibold hover:opacity-80"
             >
               <img src="/favicon.svg" alt="" className="size-6 shrink-0" />
@@ -215,12 +217,12 @@ export function Sidebar() {
           </Button>
         </div>
 
-        <SignedIn>
-          <div className="flex flex-col gap-1 p-2 overflow-y-auto">
+        <div className="flex flex-col gap-1 p-2 overflow-y-auto">
+          <SignedIn>
             {/* Prominent, elevated position */}
             {open ? (
               <Link
-                to={withSources("/notes", sourceIds)}
+                to="/notes"
                 className="flex items-center gap-3 rounded-md bg-primary text-primary-foreground px-3 py-2.5 text-sm font-medium hover:bg-primary/90 mb-2"
               >
                 <Upload size={18} className="shrink-0" />
@@ -231,7 +233,7 @@ export function Sidebar() {
                 <TooltipTrigger
                   render={
                     <Link
-                      to={withSources("/notes", sourceIds)}
+                      to="/notes"
                       className="flex items-center justify-center rounded-md bg-primary text-primary-foreground p-2.5 hover:bg-primary/90 mb-2"
                     >
                       <Upload size={18} />
@@ -263,68 +265,93 @@ export function Sidebar() {
               onSelect={handleSelect}
               onDelete={handleDelete}
             />
-          </div>
-        </SignedIn>
-        {open && sources.length > 0 && (
-          <div className="flex flex-col gap-1 p-2">
-            <p className="px-3 text-sm font-medium text-muted-foreground">
-              Public notes
-            </p>
-            {sources.map((s) => {
-              const selected = sourceIds.includes(s.id);
-              return (
-                <div
-                  key={s.id}
-                  className={`flex items-center rounded-md hover:bg-muted ${selected ? "bg-primary/10 font-medium" : ""}`}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => toggleSource(s.id)}
-                    className="flex-1 truncate px-3 py-1.5 text-left text-sm"
-                  >
-                    {s.name}
-                    {s.status === "draft" && (
-                      <span className="ml-2 text-xs text-muted-foreground">
-                        Draft
-                      </span>
-                    )}
-                  </button>
-                  <Link
-                    to={withSources(
-                      "/notes",
-                      selected ? sourceIds : [...sourceIds, s.id],
-                    )}
-                    aria-label={`Browse ${s.name}`}
-                    className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
-                  >
-                    {s.owned && canPublish && s.pendingCount > 0 && (
-                      <button
-                        type="button"
-                        aria-label={`Publish ${s.pendingCount} new note${s.pendingCount === 1 ? "" : "s"} in ${s.name}`}
-                        onClick={() => handlePublish(s)}
-                        className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
+          </SignedIn>
+          {open && sources.length > 0 && (
+            <div className="flex flex-col">
+              <button
+                type="button"
+                onClick={() => setSourcesOpen((o) => !o)}
+                aria-expanded={sourcesOpen}
+                className="flex items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-muted text-muted-foreground"
+              >
+                <ChevronDown
+                  size={14}
+                  className={`shrink-0 transition-transform ${sourcesOpen ? "" : "-rotate-90"}`}
+                />
+                <span className="font-medium">Public notes</span>
+              </button>
+
+              {sourcesOpen && (
+                <div className="ml-2 flex flex-col border-l pl-3">
+                  {sources.map((s) => {
+                    const selected = sourceIds.includes(s.id);
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex items-center gap-1 rounded-md hover:bg-muted"
                       >
-                        <Send size={14} />
-                      </button>
-                    )}
-                    {s.owned && s.status === "published" && (
-                      <button
-                        type="button"
-                        aria-label={`Unpublish ${s.name}`}
-                        onClick={() => unpublish(s.id)}
-                        className="mr-1 rounded p-1 text-muted-foreground hover:text-foreground"
-                      >
-                        <EyeOff size={14} />
-                      </button>
-                    )}
-                    <BookOpen size={14} />
-                  </Link>
+                        <button
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => selectOnly(s.id)}
+                          className={`min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm`}
+                        >
+                          {s.name}
+                          {s.status === "draft" && (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              Draft
+                            </span>
+                          )}
+                        </button>
+
+                        <div className="flex shrink-0 items-center">
+                          <Link
+                            to={withSources("/notes", [s.id], true)}
+                            aria-label={`Browse ${s.name}`}
+                            className="rounded p-1 text-muted-foreground hover:text-foreground"
+                          >
+                            <BookOpen size={14} />
+                          </Link>
+                          {s.owned && canPublish && s.pendingCount > 0 && (
+                            <button
+                              type="button"
+                              aria-label={`Publish ${s.pendingCount} new note${s.pendingCount === 1 ? "" : "s"} in ${s.name}`}
+                              onClick={() => handlePublish(s)}
+                              className="rounded p-1 text-muted-foreground hover:text-foreground"
+                            >
+                              <Send size={14} />
+                            </button>
+                          )}
+                          {s.owned && s.status === "published" && (
+                            <button
+                              type="button"
+                              aria-label={`Unpublish ${s.name}`}
+                              onClick={() => unpublish(s.id)}
+                              className="rounded p-1 text-muted-foreground hover:text-foreground"
+                            >
+                              <EyeOff size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          )}
+
+          {!open && sources.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              aria-label="Public notes"
+              className="flex items-center justify-center rounded-md p-2 hover:bg-muted"
+            >
+              <Globe size={18} />
+            </button>
+          )}
+        </div>
 
         <div className="flex-1" />
 

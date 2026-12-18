@@ -1,0 +1,352 @@
+package notes
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+
+	"github.com/lib/pq"
+	"github.com/pgvector/pgvector-go"
+)
+
+type ChunkRepository struct {
+	db *sql.DB
+}
+
+func NewChunkRepository(db *sql.DB) *ChunkRepository {
+	return &ChunkRepository{db: db}
+}
+
+func (r *ChunkRepository) Create(userID, noteID int, content string, embedding []float32, refs []verseRef, startSeconds *int) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+
+	var chunkID int
+	err = tx.QueryRow(
+		`INSERT INTO note_chunks (note_id, user_id, content, embedding, start_seconds)
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING id`,
+		noteID, userID, content, pgvector.NewVector(embedding), startSeconds,
+	).Scan(&chunkID)
+	if err != nil {
+		return err
+	}
+
+	// only tagged chunks get a ref row
+	for _, ref := range refs {
+		if ref.BookID == nil {
+			continue
+		}
+
+		var quotesArg any // nil stores NULL
+		if len(ref.Quotes) > 0 {
+			b, _ := json.Marshal(ref.Quotes)
+			quotesArg = string(b)
+		}
+
+		_, err = tx.Exec(
+			`INSERT INTO chunk_refs (user_id, note_id, chunk_id, book_id, chapter, verse_start, verse_end, quotes)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+			 ON CONFLICT DO NOTHING`,
+			userID, noteID, chunkID, *ref.BookID, ref.Chapter, ref.VerseStart, ref.VerseEnd, quotesArg,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (r *ChunkRepository) ListByNote(noteID int) ([]Chunk, error) {
+	rows, err := r.db.Query(
+		`SELECT c.id, c.note_id, c.content, c.start_seconds,
+		        COALESCE(
+		          json_agg(json_build_object(
+		            'id', cr.id, 'bookId', cr.book_id, 'endBookId', cr.end_book_id,
+		            'chapter', cr.chapter, 'endChapter', cr.end_chapter,
+		            'verseStart', cr.verse_start, 'verseEnd', cr.verse_end,
+		            'source', cr.source, 'quotes', cr.quotes
+		          ) ORDER BY cr.id) FILTER (WHERE cr.id IS NOT NULL),
+		          '[]'
+		        )
+		 FROM note_chunks c
+		 LEFT JOIN chunk_refs cr ON cr.chunk_id = c.id
+		 WHERE c.note_id = $1
+		 GROUP BY c.id
+		 ORDER BY c.id`,
+		noteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	chunks := []Chunk{}
+	for rows.Next() {
+		var c Chunk
+		var raw []byte
+		if err := rows.Scan(&c.ID, &c.NoteID, &c.Content, &c.StartSeconds, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &c.Refs); err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, c)
+	}
+	return chunks, rows.Err()
+}
+
+func (r *ChunkRepository) FindReferences(userID, startBookID, endBookID int, queryEmb []float32, sourceIDs []int) ([]ChunkHit, error) {
+	loBook, hiBook := startBookID, endBookID
+	if hiBook < loBook {
+		loBook, hiBook = hiBook, loBook
+	}
+
+	// Chunks the caller may search: their own, plus those in a selected,
+	// published source. userID 0 (anonymous) matches no chunk of its own.
+	visible := searchableBy("n", "$1", "$4")
+
+	query := `SELECT c.id, c.note_id, n.filename, c.content, ` + sourceNameOf("n", "$1") + `
+			FROM note_chunks c
+			JOIN notes n ON n.id = c.note_id
+			WHERE ` + visible + `
+			AND EXISTS (SELECT 1 FROM chunk_refs cr
+						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
+			ORDER BY c.created_at DESC
+			LIMIT 5`
+	args := []any{userID, loBook, hiBook, pq.Array(sourceIDs)}
+
+	if queryEmb != nil {
+		query = `SELECT c.id, c.note_id, n.filename, c.content, ` + sourceNameOf("n", "$1") + `
+			FROM note_chunks c
+			JOIN notes n ON n.id = c.note_id
+			WHERE ` + visible + `
+			AND EXISTS (SELECT 1 FROM chunk_refs cr
+						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)
+			AND c.embedding IS NOT NULL
+			ORDER BY c.embedding <=> $5
+			LIMIT 5`
+		args = append(args, pgvector.NewVector(queryEmb))
+	}
+
+	rows, err := r.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var contents []ChunkHit
+	for rows.Next() {
+		var c ChunkHit
+		if err := rows.Scan(&c.ChunkID, &c.NoteID, &c.Title, &c.Content, &c.SourceName); err != nil {
+			return nil, err
+		}
+		contents = append(contents, c)
+	}
+	return contents, rows.Err()
+}
+
+func (r *ChunkRepository) CountByBooks(userID, startBookID, endBookID int) (int, error) {
+	loBook, hiBook := startBookID, endBookID
+	if hiBook < loBook {
+		loBook, hiBook = hiBook, loBook
+	}
+
+	var count int
+	err := r.db.QueryRow(
+		`SELECT count(*) 
+		FROM note_chunks c
+		WHERE user_id = $1 
+		AND EXISTS (SELECT 1 FROM chunk_refs cr
+						WHERE cr.chunk_id = c.id AND cr.book_id BETWEEN $2 AND $3)`,
+		userID, loBook, hiBook,
+	).Scan(&count)
+	return count, err
+}
+
+func (r *ChunkRepository) searchNoteIDs(
+	visible string,
+	userID int,
+	queryEmb []float32,
+	bookID, chapter *int,
+	maxDist float64,
+	limit int,
+	sourceIDs []int,
+) ([]int, error) {
+	rows, err := r.db.Query(
+		`SELECT c.note_id
+		FROM note_chunks c
+		JOIN notes n ON n.id = c.note_id
+		WHERE `+visible+`
+		AND c.embedding IS NOT NULL
+		AND ($3::int IS NULL OR EXISTS (
+				SELECT 1 FROM chunk_refs cr
+				WHERE cr.chunk_id = c.id
+				AND cr.book_id = $3
+				AND ($4::int IS NULL OR cr.chapter = $4)))
+		GROUP BY c.note_id
+		HAVING MIN(c.embedding <=> $2) <= $5
+		ORDER BY MIN(c.embedding <=> $2)
+		LIMIT $6`,
+		userID, pgvector.NewVector(queryEmb), bookID, chapter, maxDist, limit, pq.Array(sourceIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *ChunkRepository) ReplaceRefs(userID, noteID, chunkID int, refs []verseRef) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err = tx.Exec(`DELETE FROM chunk_refs WHERE chunk_id = $1 AND source = 'auto'`, chunkID); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if ref.BookID == nil {
+			continue
+		}
+
+		var quotesArg any // nil stores NULL
+		if len(ref.Quotes) > 0 {
+			b, _ := json.Marshal(ref.Quotes)
+			quotesArg = string(b)
+		}
+
+		if _, err = tx.Exec(
+			`INSERT INTO chunk_refs (user_id, note_id, chunk_id, book_id, chapter, verse_start, verse_end, quotes)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+			 ON CONFLICT DO NOTHING`,
+			userID, noteID, chunkID, *ref.BookID, ref.Chapter, ref.VerseStart, ref.VerseEnd, quotesArg,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *ChunkRepository) CreateWithRefs(ctx context.Context, userID, noteID int, content string, embedding []float32, refs []verseRef, startSeconds *int) (int, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var chunkID int
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO note_chunks (note_id, user_id, content, embedding, source, start_seconds)
+		VALUES ($1, $2, $3, $4, 'user', $5)
+		RETURNING id`,
+		noteID, userID, content, pgvector.NewVector(embedding), startSeconds).Scan(&chunkID)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, ref := range refs {
+		var quotesArg any
+		if len(ref.Quotes) > 0 {
+			b, _ := json.Marshal(ref.Quotes)
+			quotesArg = string(b)
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO chunk_refs (user_id, note_id, chunk_id, book_id, chapter, verse_start,
+									end_book_id, end_chapter, verse_end, source, quotes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', $10::jsonb)
+			ON CONFLICT DO NOTHING`,
+			userID, noteID, chunkID, ref.BookID, ref.Chapter, ref.VerseStart,
+			ref.EndBookID, ref.EndChapter, ref.VerseEnd, quotesArg)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	return chunkID, tx.Commit()
+}
+
+func (r *ChunkRepository) DeleteRefs(ctx context.Context, userID, noteID int, ref verseRef) ([]DeletedRef, error) {
+	rows, err := r.db.QueryContext(ctx, `
+	DELETE FROM chunk_refs
+	WHERE user_id = $1
+	  AND note_id = $2
+	  AND book_id = $3
+	  AND chapter      IS NOT DISTINCT FROM $4::int
+	  AND verse_start  IS NOT DISTINCT FROM $5::int
+	  AND end_book_id  IS NOT DISTINCT FROM $6::int
+	  AND end_chapter  IS NOT DISTINCT FROM $7::int
+	  AND verse_end    IS NOT DISTINCT FROM $8::int
+	RETURNING chunk_id, source, book_id, chapter, verse_start, end_book_id, end_chapter, verse_end`,
+		userID, noteID, ref.BookID, ref.Chapter, ref.VerseStart,
+		ref.EndBookID, ref.EndChapter, ref.VerseEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	deleted := []DeletedRef{}
+	for rows.Next() {
+		var d DeletedRef
+		var source string
+		if err := rows.Scan(
+			&d.ChunkID, &source, &d.BookID, &d.Chapter, &d.VerseStart,
+			&d.EndBookID, &d.EndChapter, &d.VerseEnd,
+		); err != nil {
+			return nil, err
+		}
+		d.Source = &source
+		deleted = append(deleted, d)
+	}
+	return deleted, rows.Err()
+}
+
+func (r *ChunkRepository) CountByBook(ctx context.Context, userID int) ([]BookNoteCount, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT b AS book_id, COUNT(DISTINCT cr.note_id)
+		FROM chunk_refs cr
+		CROSS JOIN LATERAL generate_series(
+			cr.book_id, COALESCE(cr.end_book_id, cr.book_id)
+		) AS b
+		WHERE cr.user_id = $1
+		GROUP BY b`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("count notes by book: %w", err)
+	}
+	defer rows.Close()
+
+	var out []BookNoteCount
+	for rows.Next() {
+		var c BookNoteCount
+		if err := rows.Scan(&c.BookID, &c.Count); err != nil {
+			return nil, fmt.Errorf("scan note count: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *ChunkRepository) SearchNoteIDs(userID int, queryEmb []float32, bookID, chapter *int, maxDist float64, limit int, sourceIDs []int) ([]int, error) {
+	return r.searchNoteIDs(searchableBy("n", "$1", "$7"), userID, queryEmb, bookID, chapter, maxDist, limit, sourceIDs)
+}
+
+// SearchSourceNoteIDs is SearchNoteIDs limited to the selected sources.
+func (r *ChunkRepository) SearchSourceNoteIDs(userID int, queryEmb []float32, bookID, chapter *int, maxDist float64, limit int, sourceIDs []int) ([]int, error) {
+	return r.searchNoteIDs(inSelectedSources("n", "$1", "$7"), userID, queryEmb, bookID, chapter, maxDist, limit, sourceIDs)
+}

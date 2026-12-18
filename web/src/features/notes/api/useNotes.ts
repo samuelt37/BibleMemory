@@ -1,19 +1,25 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { useAuth } from "@clerk/clerk-react";
+import { useSearchParams } from "react-router-dom";
 import { API_URL } from "@/constants/config";
+import { useSelectedSources } from "@/features/sources";
 import type { Note, NoteFilters } from "../types";
+import { fetchNote, fetchNotes } from "./api";
 
 export function useNotesList(filters: NoteFilters = {}) {
   const { getToken, isLoaded, isSignedIn, userId } = useAuth();
   const { sourceIds } = useSelectedSources();
+  const [searchParams] = useSearchParams();
+  const onlySources = searchParams.get("only") === "sources" && sourceIds.length > 0;
   const { q = "", book = null, chapter = null } = filters;
   const enabled = isLoaded && (!!isSignedIn || sourceIds.length > 0);
 
   return useQuery({
-    queryKey: ["notes", "list", { q, book, chapter, sourceIds, userId }],
+    queryKey: ["notes", "list", { q, book, chapter, sourceIds, onlySources, userId }],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (sourceIds.length) params.set("source", sourceIds.join(","));
+      if (onlySources) params.set("only", "sources");
       if (q) params.set("q", q);
       if (book !== null) params.set("book", book);
       if (book !== null && chapter) params.set("chapter", chapter);
@@ -258,71 +264,3 @@ export function useUploadNote() {
     },
   });
 }
-
-import { useSearchParams } from "react-router-dom";
-import { fetchNote, fetchNotes, fetchPermissions, fetchPublicSources, publishSource, unpublishSource } from "./api";
-
-export function useSelectedSources() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const sourceIds = [...new Set(
-    (searchParams.get("source") ?? "")
-      .split(",")
-      .map(Number)
-      .filter((n) => Number.isInteger(n) && n > 0),
-  )];
-
-  const toggleSource = (id: number) => {
-    const ids = sourceIds.includes(id)
-      ? sourceIds.filter((s) => s !== id)
-      : [...sourceIds, id];
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      if (ids.length) next.set("source", ids.join(","));
-      else next.delete("source");
-      return next;
-    }, { replace: true });
-  };
-
-  return { sourceIds, toggleSource };
-}
-
-export function withSources(path: string, ids: number[]) {
-  if (!ids.length) return path;
-  const [base, qs] = path.split("?");
-  const params = new URLSearchParams(qs);
-  params.set("source", ids.join(","));
-  return `${base}?${params}`;
-}
-
-export function usePublicSources() {
-  const { getToken, isLoaded, userId } = useAuth();
-  return useQuery({
-    queryKey: ["public-sources", userId],
-    queryFn: async () => fetchPublicSources(await getToken()),
-    enabled: isLoaded,
-  });
-}
-
-export function useCanPublish() {
-  const { getToken, isLoaded, isSignedIn, userId } = useAuth();
-  return useQuery({
-    queryKey: ["permissions", userId],
-    queryFn: async () => fetchPermissions(await getToken()),
-    enabled: isLoaded && !!isSignedIn,
-  });
-}
-
-function useSourceMutation(call: (id: number, token: string | null) => Promise<unknown>) {
-  const { getToken } = useAuth();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (sourceId: number) => call(sourceId, await getToken()),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["public-sources"] });
-      queryClient.invalidateQueries({ queryKey: ["notes"] });
-    },
-  });
-}
-
-export const usePublishSource = () => useSourceMutation(publishSource);
-export const useUnpublishSource = () => useSourceMutation(unpublishSource);

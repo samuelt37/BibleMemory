@@ -8,6 +8,7 @@ import { NotesPage } from "./NotesPage";
 const state = vi.hoisted(() => ({
   signedIn: true,
   canPublish: false,
+  sourceIds: [] as number[],
   notes: [] as unknown[],
   fetchCounts: vi.fn(async () => ({})),
   deleteNote: vi.fn(),
@@ -30,7 +31,6 @@ vi.mock("../api/useNotes", () => ({
   useUploadNote: () => ({ mutateAsync: vi.fn() }),
   useUploadTextNote: () => ({ mutate: vi.fn() }),
   useDeleteNote: () => ({ mutate: state.deleteNote }),
-  useCanPublish: () => ({ data: { canPublish: state.canPublish } }),
   fetchNoteDownloadURL: vi.fn(),
 }));
 vi.mock("../api/api", () => ({ fetchNoteCountsByBook: state.fetchCounts }));
@@ -39,6 +39,25 @@ vi.mock("../uploads/uploadStore", () => ({
   startUpload: vi.fn(),
   dismissUpload: vi.fn(),
 }));
+
+vi.mock("@/features/sources", () => ({
+  useCanPublish: () => ({ data: { canPublish: state.canPublish } }),
+  useSelectedSources: () => ({
+    sourceIds: state.sourceIds,
+    onlySources: false,
+    toggleSource: vi.fn(),
+  }),
+  AddToSourceDialog: ({ noteId, open }: { noteId: number; open: boolean }) =>
+    open ? <div>sources dialog for note {noteId}</div> : null,
+}));
+vi.mock("@/features/sources/components/SourceFilter", () => ({
+  SourceFilter: () => <div>source filter</div>,
+}));
+vi.mock("@/features/sources/components/AddToSourceDialog", () => ({
+  AddToSourceDialog: ({ noteId, open }: { noteId: number; open: boolean }) =>
+    open ? <div>sources dialog for note {noteId}</div> : null,
+}));
+
 // always-open menu, so the tests are about our items and not about Base UI
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: React.ReactNode }) => (
@@ -58,10 +77,6 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
     children: React.ReactNode;
     onClick?: () => void;
   }) => <button onClick={onClick}>{children}</button>,
-}));
-vi.mock("../components/AddToSourceDialog", () => ({
-  AddToSourceDialog: ({ noteId, open }: { noteId: number; open: boolean }) =>
-    open ? <div>sources dialog for note {noteId}</div> : null,
 }));
 
 const mine = {
@@ -97,6 +112,7 @@ afterEach(() => {
   state.signedIn = true;
   state.canPublish = false;
   state.notes = [];
+  state.sourceIds = [];
 });
 
 function Probe() {
@@ -112,6 +128,9 @@ const renderPage = (url = "/notes") =>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+
+const urlParams = () =>
+  new URLSearchParams(screen.getByTestId("search").textContent ?? "");
 
 it("labels each note and gives only the notes you own an actions menu", () => {
   state.notes = [mine, theirs];
@@ -166,12 +185,18 @@ it("keeps selected sources when clearing filters", () => {
   state.notes = [mine];
   renderPage("/notes?source=1,2&q=grace&book=43");
   fireEvent.click(screen.getByText("Clear"));
-  const params = new URLSearchParams(
-    screen.getByTestId("search").textContent ?? "",
-  );
-  expect(params.get("source")).toBe("1,2");
-  expect(params.get("q")).toBeNull();
-  expect(params.get("book")).toBeNull();
+  expect(urlParams().get("source")).toBe("1,2");
+  expect(urlParams().get("q")).toBeNull();
+  expect(urlParams().get("book")).toBeNull();
+});
+
+it("keeps the sources-only setting when clearing filters", () => {
+  state.notes = [mine];
+  renderPage("/notes?source=1,2&only=sources&q=grace");
+  fireEvent.click(screen.getByText("Clear"));
+  expect(urlParams().get("source")).toBe("1,2");
+  expect(urlParams().get("only")).toBe("sources");
+  expect(urlParams().get("q")).toBeNull();
 });
 
 it("hides upload and skips counts when signed out", () => {
@@ -186,4 +211,36 @@ it("tells signed-out visitors to pick a source", () => {
   state.signedIn = false;
   renderPage("/notes");
   expect(screen.getByText(/public source in the sidebar/i)).toBeTruthy();
+});
+
+it("says so when the selected sources have no notes", () => {
+  state.sourceIds = [2];
+  state.notes = [];
+  renderPage("/notes?source=2&only=sources");
+  expect(screen.getByText(/no notes in the selected sources/i)).toBeTruthy();
+  expect(screen.queryByText(/upload a file or paste text/i)).toBeNull();
+});
+
+it("always shows the source filter, signed in or not", () => {
+  renderPage();
+  expect(screen.getByText("source filter")).toBeTruthy();
+  cleanup();
+  state.signedIn = false;
+  renderPage("/notes?source=1");
+  expect(screen.getByText("source filter")).toBeTruthy();
+});
+
+it("marks notes that are waiting to be published", () => {
+  state.notes = [
+    {
+      ...mine,
+      id: 4,
+      filename: "waiting.txt",
+      sourceName: "wip",
+      pending: true,
+    },
+    theirs,
+  ];
+  renderPage();
+  expect(screen.getAllByText("Unpublished")).toHaveLength(1);
 });

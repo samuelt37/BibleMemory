@@ -21,15 +21,19 @@ import {
   useUploadTextNote,
   useDeleteNote,
   fetchNoteDownloadURL,
-  useCanPublish,
 } from "../api/useNotes";
+import {
+  AddToSourceDialog,
+  useCanPublish,
+  useSelectedSources,
+} from "@/features/sources";
 import { useAuth } from "@clerk/clerk-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useBooks, BookSelect } from "@/features/scripture";
 import { useQuery } from "@tanstack/react-query";
 import { fetchNoteCountsByBook } from "../api/api";
 import { useUploads, startUpload, dismissUpload } from "../uploads/uploadStore";
-import { AddToSourceDialog } from "../components/AddToSourceDialog";
+import { SourceFilter } from "@/features/sources/components/SourceFilter";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -77,6 +81,8 @@ export function NotesPage() {
   const [sourcesFor, setSourcesFor] = useState<number | null>(null);
   const { data: permissions } = useCanPublish();
   const canPublish = permissions?.canPublish === true;
+  const { sourceIds } = useSelectedSources();
+  const onlySources = params.get("only") === "sources";
 
   const { data: noteCounts } = useQuery({
     queryKey: ["note-counts-by-book"],
@@ -119,6 +125,8 @@ export function NotesPage() {
       const next = new URLSearchParams();
       const source = prev.get("source");
       if (source) next.set("source", source);
+      const only = prev.get("only");
+      if (only) next.set("only", only);
       return next;
     });
   };
@@ -220,6 +228,7 @@ export function NotesPage() {
               className="w-24 rounded-md border px-2 py-1.5 text-sm"
             />
           )}
+          <SourceFilter />
           {hasFilters && (
             <button
               type="button"
@@ -338,9 +347,11 @@ export function NotesPage() {
           <p className="text-muted-foreground text-sm">
             {hasFilters
               ? "No notes match these filters."
-              : isSignedIn
-                ? "No notes yet — upload a file or paste text and we'll match it to relevant verses."
-                : "No notes to show. Pick a public source in the sidebar."}
+              : onlySources && sourceIds.length > 0
+                ? "No notes in the selected sources yet."
+                : isSignedIn
+                  ? "No notes yet — upload a file or paste text and we'll match it to relevant verses."
+                  : "No notes to show. Pick a public source in the sidebar."}
           </p>
         ) : (
           <div className="flex flex-col gap-3">
@@ -362,19 +373,25 @@ export function NotesPage() {
                     }
                   >
                     <p className="text-sm truncate">{note.filename}</p>
-                    <p className="text-xs text-muted-foreground">
-                      <span
-                        className={
-                          note.sourceName ? "font-medium text-primary" : ""
-                        }
-                      >
-                        {note.sourceName ?? "Private"}
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      {note.sourceName ? (
+                        <span className="rounded-full bg-blue-100 px-2 py-0.5 font-medium text-blue-800 dark:bg-blue-900/40 dark:text-blue-200">
+                          {note.sourceName}
+                        </span>
+                      ) : (
+                        <span>Private</span>
+                      )}
+                      <span>
+                        {note.sourceType === "file" && note.fileSize
+                          ? `${formatFileSize(note.fileSize)} · `
+                          : ""}
+                        {statusLabel(note.status)}
                       </span>
-                      {" · "}
-                      {note.sourceType === "file" && note.fileSize
-                        ? `${formatFileSize(note.fileSize)} · `
-                        : ""}
-                      {statusLabel(note.status)}
+                      {note.pending && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                          Unpublished
+                        </span>
+                      )}
                     </p>
                   </div>
                   {canEdit && (

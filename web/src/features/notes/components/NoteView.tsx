@@ -39,6 +39,15 @@ export function NoteView({
   return (
     <>
       <h1 className="text-lg font-semibold">{note.filename}</h1>
+      <div>
+        {note.sourceName ? (
+          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900/40 dark:text-blue-200">
+            {note.sourceName}
+          </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">Private</span>
+        )}
+      </div>
       <p className="text-sm whitespace-pre-wrap text-card-foreground">
         {hit ? (
           <>

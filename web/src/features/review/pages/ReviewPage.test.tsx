@@ -53,10 +53,12 @@ vi.mock("@/features/notes/components/NoteView", () => ({
   NoteView: () => null,
 }));
 vi.mock("@/features/notes/api/api", () => ({
+  fetchNoteCountsByBook: vi.fn(),
+}));
+vi.mock("@/features/sources/api/api", () => ({
   fetchPublicSources: async () => [
     { id: 1, name: "jmac", status: "published" },
   ],
-  fetchNoteCountsByBook: vi.fn(),
 }));
 
 afterEach(() => {

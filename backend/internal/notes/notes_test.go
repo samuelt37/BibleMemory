@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -724,4 +725,87 @@ func TestHandler_Mutations_NonOwner_RealDB(t *testing.T) {
 			t.Fatalf("note_chunks has %d rows, want 0", n)
 		}
 	})
+}
+
+func TestHandler_PublicList_OnlySources(t *testing.T) {
+	db := testutil.NewPG(t)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	pgInsertNote(t, db, me, "mine")
+	pgLinkNote(t, db, pgInsertNote(t, db, owner, "jmac-note"), jmac)
+
+	r := chi.NewRouter()
+	NewHandler(NewService(NewRepository(db), NewChunkRepository(db), nil, nil)).RegisterPublicRoutes(r)
+
+	list := func(query string) string {
+		req := httptest.NewRequest(http.MethodGet, "/public/notes?"+query, nil)
+		req = req.WithContext(auth.WithUserID(req.Context(), me))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d", query, rec.Code)
+		}
+		var notes []struct {
+			Filename string `json:"filename"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&notes); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, n := range notes {
+			names = append(names, n.Filename)
+		}
+		sort.Strings(names)
+		return strings.Join(names, ",")
+	}
+
+	id := fmt.Sprint(jmac)
+	for query, want := range map[string]string{
+		"source=" + id:                      "jmac-note,mine",
+		"source=" + id + "&only=sources":    "jmac-note",
+		"only=sources":                      "",
+		"source=" + id + "&only=everything": "jmac-note,mine", // only the exact value counts
+	} {
+		if got := list(query); got != want {
+			t.Errorf("?%s: got %q, want %q", query, got, want)
+		}
+	}
+}
+
+func TestHandler_PublicGet_IncludesSourceName(t *testing.T) {
+	db := testutil.NewPG(t)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	live := pgInsertNote(t, db, owner, "live")
+	pgLinkNote(t, db, live, jmac)
+	mine := pgInsertNote(t, db, me, "mine")
+
+	r := chi.NewRouter()
+	NewHandler(NewService(NewRepository(db), NewChunkRepository(db), nil, nil)).RegisterPublicRoutes(r)
+
+	get := func(id int) *string {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/public/notes/%d", id), nil)
+		req = req.WithContext(auth.WithUserID(req.Context(), me))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("note %d: status=%d", id, rec.Code)
+		}
+		var body struct {
+			SourceName *string `json:"sourceName"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body.SourceName
+	}
+
+	if got := get(live); got == nil || *got != "jmac" {
+		t.Errorf("source note: got %v, want jmac", got)
+	}
+	if got := get(mine); got != nil {
+		t.Errorf("private note: got %q, want none", *got)
+	}
 }

@@ -51,3 +51,33 @@ func TestListNotes_AnonymousSearchSkipsEmbedding(t *testing.T) {
 		}
 	})
 }
+
+func TestListNotes_SourcesOnly_SearchLeavesOutOwnNotes(t *testing.T) {
+	db := testutil.NewPG(t)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+
+	// neither filename matches the query, so only the meaning-based search can find them
+	mine := pgInsertNote(t, db, me, "my-note")
+	pub := pgInsertNote(t, db, owner, "jmac-note")
+	pgLinkNote(t, db, pub, jmac)
+	pgInsertChunk(t, db, me, mine, "x", vec(1, 0))
+	pgInsertChunk(t, db, owner, pub, "y", vec(1, 0))
+
+	svc := &Service{
+		repo:      NewRepository(db),
+		chunkRepo: NewChunkRepository(db),
+		embed:     func(context.Context, string) ([]float32, error) { return vec(1, 0), nil },
+	}
+
+	got, err := svc.ListNotes(context.Background(), me, NoteFilter{Query: "forgiveness", SourceIDs: []int{jmac}})
+	if err != nil || sortedFilenames(got) != "jmac-note,my-note" {
+		t.Fatalf("default: got %q err=%v, want both notes", sortedFilenames(got), err)
+	}
+
+	got, err = svc.ListNotes(context.Background(), me, NoteFilter{Query: "forgiveness", SourceIDs: []int{jmac}, SourcesOnly: true})
+	if err != nil || sortedFilenames(got) != "jmac-note" {
+		t.Fatalf("sources only: got %q err=%v, want only the source's note", sortedFilenames(got), err)
+	}
+}

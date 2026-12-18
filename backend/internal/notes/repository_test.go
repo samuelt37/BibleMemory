@@ -1138,3 +1138,152 @@ func TestSourceName_NeverShowsAPendingSource(t *testing.T) {
 		t.Fatalf("got %+v err=%v, want one note labeled piper", got, err)
 	}
 }
+
+func TestChunkRepo_SearchSourceNoteIDs(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewChunkRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	wip := pgInsertSource(t, db, owner, "wip", "draft")
+
+	names := map[int]string{}
+	add := func(userID int, name string, sourceID int) {
+		id := pgInsertNote(t, db, userID, name)
+		if sourceID != 0 {
+			pgLinkNote(t, db, id, sourceID)
+		}
+		pgInsertChunk(t, db, userID, id, name, vec(1, 0))
+		names[id] = name
+	}
+	add(owner, "jmac", jmac)
+	add(owner, "wip", wip) // pending: the source is a draft
+	add(owner, "private", 0)
+	add(me, "mine", 0)
+
+	cases := []struct {
+		name    string
+		caller  int
+		sources []int
+		want    string
+	}{
+		{"own notes are left out", me, []int{jmac}, "jmac"},
+		{"nothing selected means nothing", me, nil, ""},
+		{"others never see pending notes", me, []int{wip}, ""},
+		{"the owner sees their own pending notes", owner, []int{wip}, "wip"},
+		{"the owner's unlinked notes are left out", owner, []int{jmac}, "jmac"},
+		{"anonymous sees live notes only", 0, []int{jmac}, "jmac"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ids, err := repo.SearchSourceNoteIDs(tc.caller, vec(1, 0), nil, nil, 0.5, 10, tc.sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, id := range ids {
+				got = append(got, names[id])
+			}
+			sort.Strings(got)
+			if s := strings.Join(got, ","); s != tc.want {
+				t.Errorf("got %q, want %q", s, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetReadable_SaysWhereTheNoteCameFrom(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	wip := pgInsertSource(t, db, owner, "wip", "draft")
+
+	live := pgInsertNote(t, db, owner, "live")
+	pending := pgInsertNote(t, db, owner, "pending")
+	plain := pgInsertNote(t, db, owner, "plain")
+	pgLinkNote(t, db, live, jmac)
+	pgLinkNote(t, db, pending, wip)
+
+	label := func(caller, id int) string {
+		n, err := repo.GetReadable(caller, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == nil {
+			return "<hidden>"
+		}
+		if n.SourceName == nil {
+			return ""
+		}
+		return *n.SourceName
+	}
+	for name, c := range map[string]struct {
+		caller, note int
+		want         string
+	}{
+		"a reader sees the source name":       {me, live, "jmac"},
+		"anonymous sees the source name":      {0, live, "jmac"},
+		"the owner sees their pending source": {owner, pending, "wip"},
+		"a reader cannot see a pending note":  {me, pending, "<hidden>"},
+		"a note in no source has no name":     {owner, plain, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := label(c.caller, c.note); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNotesList_FlagsPendingNotesForTheirOwnerOnly(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := pgInsertUser(t, db, "owner")
+	me := pgInsertUser(t, db, "me")
+	jmac := pgInsertSource(t, db, owner, "jmac", "published")
+	wip := pgInsertSource(t, db, owner, "wip", "draft")
+
+	live := pgInsertNote(t, db, owner, "live")       // live only
+	waiting := pgInsertNote(t, db, owner, "waiting") // pending only
+	both := pgInsertNote(t, db, owner, "both")       // live in one source, pending in another
+	pgInsertNote(t, db, owner, "plain")              // in no source
+	pgLinkNote(t, db, live, jmac)
+	pgLinkNote(t, db, waiting, wip)
+	pgLinkNote(t, db, both, jmac)
+	pgLinkNote(t, db, both, wip)
+	ids := []int{live, waiting, both}
+
+	flagged := func(notes []Note, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, n := range notes {
+			if n.Pending {
+				out = append(out, n.Filename)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+
+	for name, c := range map[string]struct {
+		got  string
+		want string
+	}{
+		"list, owner":                {flagged(repo.ListWithSources(owner, []int{jmac, wip}, NoteFilter{})), "both,waiting"},
+		"list, other user":           {flagged(repo.ListWithSources(me, []int{jmac, wip}, NoteFilter{})), ""},
+		"list, anonymous":            {flagged(repo.ListWithSources(0, []int{jmac}, NoteFilter{})), ""},
+		"search results, owner":      {flagged(repo.ListReadableByIDs(owner, ids)), "both,waiting"},
+		"search results, other user": {flagged(repo.ListReadableByIDs(me, ids)), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.got != c.want {
+				t.Errorf("flagged %q, want %q", c.got, c.want)
+			}
+		})
+	}
+}

@@ -205,10 +205,11 @@ func (h *Handler) listNotes(w http.ResponseWriter, r *http.Request, userID int) 
 	}
 
 	notes, err := h.service.ListNotes(r.Context(), userID, NoteFilter{
-		Query:     q,
-		BookID:    parseIntPtr("book"),
-		Chapter:   parseIntPtr("chapter"),
-		SourceIDs: parseIDs("source"),
+		Query:       q,
+		BookID:      parseIntPtr("book"),
+		Chapter:     parseIntPtr("chapter"),
+		SourceIDs:   parseIDs("source"),
+		SourcesOnly: r.URL.Query().Get("only") == "sources",
 	})
 
 	if err != nil {
@@ -565,6 +566,7 @@ func (h *Handler) PublicGet(w http.ResponseWriter, r *http.Request) {
 		"status":     note.Status,
 		"createdAt":  note.CreatedAt,
 		"readOnly":   note.UserID != userID, // true for anonymous visitors and non-owners
+		"sourceName": note.SourceName,
 	})
 }
 

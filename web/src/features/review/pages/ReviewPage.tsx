@@ -27,7 +27,7 @@ import {
   useSelectedSources,
   usePublicSources,
   withSources,
-} from "@/features/notes/api/useNotes";
+} from "@/features/sources";
 
 function buildReviewUnits(ranges: BookRange[]): ReviewUnit[] {
   const units: ReviewUnit[] = [];

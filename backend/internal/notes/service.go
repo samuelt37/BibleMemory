@@ -266,7 +266,12 @@ func (s *Service) searchNotes(ctx context.Context, userID int, f NoteFilter) ([]
 		log.Printf("ListNotes: embed failed, keyword only: %v", err)
 		return keyword, nil
 	}
-	ids, err := s.chunkRepo.SearchNoteIDs(userID, emb, f.BookID, f.Chapter, searchMaxDist, 20, f.SourceIDs)
+	var ids []int
+	if f.SourcesOnly {
+		ids, err = s.chunkRepo.SearchSourceNoteIDs(userID, emb, f.BookID, f.Chapter, searchMaxDist, 20, f.SourceIDs)
+	} else {
+		ids, err = s.chunkRepo.SearchNoteIDs(userID, emb, f.BookID, f.Chapter, searchMaxDist, 20, f.SourceIDs)
+	}
 	if err != nil {
 		log.Printf("ListNotes: vector search failed, keyword only: %v", err)
 		return keyword, nil

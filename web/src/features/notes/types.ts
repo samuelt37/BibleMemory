@@ -10,6 +10,7 @@ export type Note = {
   rawText?: string;
   sourceName?: string | null; // null = private
   readOnly?: boolean;
+  pending?: boolean; // owner only: waiting to be published
 };
 
 export type NoteFilters = {
@@ -22,21 +23,3 @@ export interface NoteMedia {
   type: "video" | "image";
   url: string;
 }
-
-export type PublicSource = {
-  id: number;
-  name: string;
-  status: "draft" | "published"; // derived by the server
-  owned: boolean;
-  pendingCount: number;
-};
-
-export type NoteSource = {
-  id: number;
-  name: string;
-  selected: boolean;
-};
-
-export type UserPermissions = {
-  canPublish: boolean;
-};

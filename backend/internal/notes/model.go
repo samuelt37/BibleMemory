@@ -16,6 +16,7 @@ type Note struct {
 	UpdatedAt  time.Time `json:"updatedAt"`
 	SourceName *string   `json:"sourceName,omitempty"`
 	ReadOnly   bool      `json:"readOnly"`
+	Pending    bool      `json:"pending"`
 }
 
 type Chunk struct {
@@ -38,10 +39,11 @@ type ChunkHit struct {
 }
 
 type NoteFilter struct {
-	Query     string
-	BookID    *int
-	Chapter   *int
-	SourceIDs []int // selected public sources, from ?source=1,2
+	Query       string
+	BookID      *int
+	Chapter     *int
+	SourceIDs   []int // selected public sources, from ?source=1,2
+	SourcesOnly bool
 }
 
 type verseRef struct {
