@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/clerk-react";
 import { useSearchParams } from "react-router-dom";
-import { fetchPermissions, fetchPublicSources, publishSource, unpublishSource } from "./api";
+import { deleteSource, fetchPermissions, fetchPublicSources, publishSource, unpublishSource } from "./api";
 
 export function useSelectedSources() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -39,9 +39,14 @@ export function useSelectedSources() {
   // sidebar click: show just this source (clicking it again leaves it selected)
   const selectOnly = (id: number) => update([id], true);
 
+  // review page: add a source and keep the others; adding it again changes nothing
+  const addSource = (id: number) => {
+    if (!sourceIds.includes(id)) update([...sourceIds, id], onlySources);
+  };
+
   const setOnlySources = (only: boolean) => update(sourceIds, only);
 
-  return { sourceIds, onlySources, toggleSource, selectOnly, setOnlySources };
+  return { sourceIds, onlySources, toggleSource, selectOnly, addSource, setOnlySources };
 }
 
 export function withSources(path: string, ids: number[], only = false) {
@@ -85,3 +90,4 @@ function useSourceMutation(call: (id: number, token: string | null) => Promise<u
 
 export const usePublishSource = () => useSourceMutation(publishSource);
 export const useUnpublishSource = () => useSourceMutation(unpublishSource);
+export const useDeleteSource = () => useSourceMutation(deleteSource);

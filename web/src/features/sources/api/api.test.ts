@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchPermissions, setNoteSources, publishSource } from "./api";
+import { fetchPermissions, setNoteSources, publishSource, deleteSource } from "./api";
 
 describe("sources api", () => {
   const originalFetch = globalThis.fetch;
@@ -37,5 +37,16 @@ describe("sources api", () => {
     const [url, init] = mock.mock.calls[0];
     expect(String(url)).toContain("/public/sources/7/publish");
     expect(init.method).toBe("POST");
+  });
+
+    it("deleteSource sends a DELETE", async () => {
+    const mock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    globalThis.fetch = mock;
+
+    await deleteSource(7, "tok");
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toContain("/public/sources/7");
+    expect(init.method).toBe("DELETE");
   });
 });

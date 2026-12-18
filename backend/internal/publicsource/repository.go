@@ -223,3 +223,13 @@ func (r *Repository) CanPublish(userID int) (bool, error) {
 	}
 	return ok, err
 }
+
+// Delete removes a source. Its links go with it (they cascade); the notes stay.
+// Only the owner may delete, and no publishing permission is needed.
+func (r *Repository) Delete(ownerID, sourceID int) error {
+	if err := r.ownsSource(ownerID, sourceID); err != nil {
+		return err
+	}
+	_, err := r.db.Exec(`DELETE FROM public_sources WHERE id = $1`, sourceID)
+	return err
+}

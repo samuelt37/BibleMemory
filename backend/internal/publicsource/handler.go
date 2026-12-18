@@ -30,6 +30,7 @@ func (h *Handler) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/notes/{id}/sources", h.GetNoteSources)
 	r.Put("/notes/{id}/sources", h.PutNoteSources)
 	r.Get("/me/permissions", h.Permissions)
+	r.Delete("/public/sources/{id}", h.Delete)
 }
 
 // caller returns the signed-in user's id, or writes 401. The router also
@@ -209,4 +210,20 @@ func (h *Handler) Permissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"canPublish": can})
+}
+
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	userID, ok := caller(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.DeleteSource(userID, id); err != nil {
+		fail(w, "delete source", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -395,3 +395,29 @@ func TestHandler_WithoutPermission(t *testing.T) {
 		}
 	})
 }
+
+func TestHandler_DeleteSource(t *testing.T) {
+	db := testutil.NewPG(t)
+	r := hxRouter(db)
+	owner := tsUser(t, db, "owner")
+	other := tsPublisher(t, db, "other")
+	src := tsSource(t, db, owner, "jmac")
+	tsLive(t, db, tsNote(t, db, owner, "n"), src)
+	path := fmt.Sprintf("/public/sources/%d", src)
+
+	hxWant(t, hxDo(r, "DELETE", path, "", 0), http.StatusUnauthorized)
+	hxWant(t, hxDo(r, "DELETE", path, "", other), http.StatusForbidden)
+	hxWant(t, hxDo(r, "DELETE", "/public/sources/999999", "", owner), http.StatusNotFound)
+	hxWant(t, hxDo(r, "DELETE", "/public/sources/abc", "", owner), http.StatusBadRequest)
+	if tsCount(t, db, `SELECT count(*) FROM public_sources`) != 1 {
+		t.Fatal("failed requests must delete nothing")
+	}
+
+	hxWant(t, hxDo(r, "DELETE", path, "", owner), http.StatusNoContent)
+	if tsCount(t, db, `SELECT count(*) FROM public_sources`) != 0 {
+		t.Error("the source should be gone")
+	}
+	if tsCount(t, db, `SELECT count(*) FROM notes`) != 1 {
+		t.Error("the note must survive")
+	}
+}

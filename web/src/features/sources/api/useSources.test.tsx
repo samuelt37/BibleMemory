@@ -96,4 +96,29 @@ describe("source selection", () => {
     act(() => result.current.selectOnly(3));
     expect(new URLSearchParams(result.current.search).get("source")).toBe("3");
   });
+
+  it("adding a source keeps the others, and adding it twice changes nothing", () => {
+    const { result } = renderHook(useHarness, {
+      wrapper: wrapper("/?source=1"),
+    });
+    act(() => result.current.addSource(2));
+    expect(new URLSearchParams(result.current.search).get("source")).toBe(
+      "1,2",
+    );
+    act(() => result.current.addSource(2));
+    expect(new URLSearchParams(result.current.search).get("source")).toBe(
+      "1,2",
+    );
+  });
+
+  it("adding a source leaves the other settings alone", () => {
+    const { result } = renderHook(useHarness, {
+      wrapper: wrapper("/?source=1&only=sources&q=grace"),
+    });
+    act(() => result.current.addSource(2));
+    const p = new URLSearchParams(result.current.search);
+    expect(p.get("source")).toBe("1,2");
+    expect(p.get("only")).toBe("sources");
+    expect(p.get("q")).toBe("grace");
+  });
 });

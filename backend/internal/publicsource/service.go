@@ -69,3 +69,7 @@ func (s *Service) SetNoteSources(ownerID, noteID int, sourceIDs []int) error {
 func (s *Service) CanPublish(userID int) (bool, error) {
 	return s.repo.CanPublish(userID)
 }
+
+func (s *Service) DeleteSource(ownerID, sourceID int) error {
+	return s.repo.Delete(ownerID, sourceID)
+}

@@ -9,9 +9,8 @@ import {
   X,
   Upload,
   BookOpen,
-  Send,
-  EyeOff,
   Globe,
+  MoreHorizontal,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -42,8 +41,15 @@ import {
   usePublishSource,
   useUnpublishSource,
   withSources,
+  useDeleteSource,
   type PublicSource,
 } from "@/features/sources";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 function sessionLabel(session: ReviewSession, books: BookInfo[]): string {
   return session.ranges
@@ -161,13 +167,16 @@ export function Sidebar() {
   const location = useLocation();
 
   const [sourcesOpen, setSourcesOpen] = useState(true);
-  const { sourceIds, onlySources, selectOnly } = useSelectedSources();
+  const { sourceIds, onlySources, selectOnly, addSource, toggleSource } =
+    useSelectedSources();
   const { data: sources = [] } = usePublicSources();
+  const { mutate: removeSource } = useDeleteSource();
 
   const { data: permissions } = useCanPublish();
   const canPublish = permissions?.canPublish === true;
   const { mutate: publish } = usePublishSource();
   const { mutate: unpublish } = useUnpublishSource();
+  const onReviewPage = location.pathname === "/";
 
   const handleSelect = (session: ReviewSession) => {
     const bookRanges = session.ranges.map((dto, i) =>
@@ -181,6 +190,20 @@ export function Sidebar() {
 
   const handleDelete = (session: ReviewSession) => {
     deleteSession(session.id);
+  };
+
+  const handleDeleteSource = (s: PublicSource) => {
+    if (
+      window.confirm(
+        `Delete the source "${s.name}"? Its notes are kept, but the source is removed and its notes stop being shared through it.`,
+      )
+    ) {
+      removeSource(s.id, {
+        onSuccess: () => {
+          if (sourceIds.includes(s.id)) toggleSource(s.id); // drop it from the selection too
+        },
+      });
+    }
   };
 
   const handlePublish = (s: PublicSource) => {
@@ -293,15 +316,21 @@ export function Sidebar() {
                         <button
                           type="button"
                           aria-pressed={selected}
-                          onClick={() => selectOnly(s.id)}
-                          className={`min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm`}
+                          title={
+                            s.status === "draft"
+                              ? "Draft: only you can see it"
+                              : undefined
+                          }
+                          onClick={() =>
+                            onReviewPage ? addSource(s.id) : selectOnly(s.id)
+                          }
+                          className={`min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm ${
+                            s.status === "draft"
+                              ? "italic text-muted-foreground"
+                              : ""
+                          } ${selected ? "font-medium" : ""}`}
                         >
                           {s.name}
-                          {s.status === "draft" && (
-                            <span className="ml-2 text-xs text-muted-foreground">
-                              Draft
-                            </span>
-                          )}
                         </button>
 
                         <div className="flex shrink-0 items-center">
@@ -312,25 +341,43 @@ export function Sidebar() {
                           >
                             <BookOpen size={14} />
                           </Link>
-                          {s.owned && canPublish && s.pendingCount > 0 && (
-                            <button
-                              type="button"
-                              aria-label={`Publish ${s.pendingCount} new note${s.pendingCount === 1 ? "" : "s"} in ${s.name}`}
-                              onClick={() => handlePublish(s)}
-                              className="rounded p-1 text-muted-foreground hover:text-foreground"
-                            >
-                              <Send size={14} />
-                            </button>
-                          )}
-                          {s.owned && s.status === "published" && (
-                            <button
-                              type="button"
-                              aria-label={`Unpublish ${s.name}`}
-                              onClick={() => unpublish(s.id)}
-                              className="rounded p-1 text-muted-foreground hover:text-foreground"
-                            >
-                              <EyeOff size={14} />
-                            </button>
+                          {s.owned && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                aria-label={`Actions for ${s.name}`}
+                                className="relative rounded p-1 text-muted-foreground hover:text-foreground"
+                              >
+                                <MoreHorizontal size={14} />
+                                {canPublish && s.pendingCount > 0 && (
+                                  <span
+                                    data-testid="pending-dot"
+                                    className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-amber-500"
+                                  />
+                                )}
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-56">
+                                {canPublish && s.pendingCount > 0 && (
+                                  <DropdownMenuItem
+                                    onClick={() => handlePublish(s)}
+                                  >
+                                    {`Publish ${s.pendingCount} new note${s.pendingCount === 1 ? "" : "s"}`}
+                                  </DropdownMenuItem>
+                                )}
+                                {s.status === "published" && (
+                                  <DropdownMenuItem
+                                    onClick={() => unpublish(s.id)}
+                                  >
+                                    Unpublish
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onClick={() => handleDeleteSource(s)}
+                                >
+                                  Delete source…
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           )}
                         </div>
                       </div>

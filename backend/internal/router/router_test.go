@@ -121,6 +121,7 @@ func TestNewRouter(t *testing.T) {
 			{http.MethodGet, "/notes/1/sources"},
 			{http.MethodPut, "/notes/1/sources"},
 			{http.MethodGet, "/me/permissions"},
+			{http.MethodDelete, "/public/sources/1"},
 		} {
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))

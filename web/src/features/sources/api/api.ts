@@ -40,3 +40,7 @@ export async function publishSource(sourceId: number, token: string | null): Pro
 export async function unpublishSource(sourceId: number, token: string | null): Promise<void> {
   await apiFetch(`/public/sources/${sourceId}/unpublish`, token, { method: "POST" });
 }
+
+export async function deleteSource(sourceId: number, token: string | null): Promise<void> {
+  await apiFetch(`/public/sources/${sourceId}`, token, { method: "DELETE" });
+}

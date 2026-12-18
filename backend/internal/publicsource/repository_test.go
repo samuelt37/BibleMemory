@@ -366,3 +366,41 @@ func TestCanPublish(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteSource(t *testing.T) {
+	db := testutil.NewPG(t)
+	repo := NewRepository(db)
+	owner := tsUser(t, db, "owner") // deleting needs ownership only, no publish permission
+	other := tsUser(t, db, "other")
+	jmac := tsSource(t, db, owner, "jmac")
+	piper := tsSource(t, db, owner, "piper")
+	note := tsNote(t, db, owner, "n")
+	tsLive(t, db, note, jmac)
+	tsLive(t, db, note, piper)
+
+	if err := repo.Delete(other, jmac); !errors.Is(err, ErrForbidden) {
+		t.Errorf("non-owner: err=%v, want ErrForbidden", err)
+	}
+	if err := repo.Delete(owner, jmac+999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing source: err=%v, want ErrNotFound", err)
+	}
+	if tsCount(t, db, `SELECT count(*) FROM public_sources`) != 2 {
+		t.Fatal("failed deletes must remove nothing")
+	}
+
+	if err := repo.Delete(owner, jmac); err != nil {
+		t.Fatal(err)
+	}
+	if tsCount(t, db, `SELECT count(*) FROM public_sources WHERE id = $1`, jmac) != 0 {
+		t.Error("the source should be gone")
+	}
+	if tsCount(t, db, `SELECT count(*) FROM notes WHERE id = $1`, note) != 1 {
+		t.Error("the note must survive")
+	}
+	if tsCount(t, db, `SELECT count(*) FROM public_source_notes WHERE source_id = $1`, jmac) != 0 {
+		t.Error("its links should be gone")
+	}
+	if tsCount(t, db, `SELECT count(*) FROM public_source_notes WHERE note_id = $1 AND source_id = $2 AND published_at IS NOT NULL`, note, piper) != 1 {
+		t.Error("the note must stay live in its other source")
+	}
+}
